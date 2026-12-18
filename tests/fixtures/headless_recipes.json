@@ -1,0 +1,55 @@
+{
+  "default_dataset": "debug.csv",
+  "analyses": {
+    "Anova": {
+      "options": {
+        "dependent": "contNormal",
+        "fixedFactors": ["facFive"]
+      }
+    },
+    "AnovaRepeatedMeasures": {
+      "dataset": "AnovaRepeatedMeasures.csv",
+      "options": {
+        "repeatedMeasuresFactors": [
+          {"name": "RM Factor 1", "levels": ["Level 1", "Level 2"]}
+        ],
+        "repeatedMeasuresCells": ["beerpos", "beerneg"]
+      }
+    },
+    "Ancova": {
+      "options": {
+        "dependent": "contNormal",
+        "fixedFactors": ["facGender"],
+        "covariates": ["contGamma"]
+      }
+    },
+    "Manova": {
+      "options": {
+        "dependent": ["contNormal", "contGamma"],
+        "fixedFactors": ["facGender"]
+      }
+    },
+    "AnovaBayesian": {
+      "options": {
+        "dependent": "contNormal",
+        "fixedFactors": ["facGender", "facExperim"]
+      }
+    },
+    "AnovaRepeatedMeasuresBayesian": {
+      "dataset": "AnovaRepeatedMeasures.csv",
+      "options": {
+        "repeatedMeasuresFactors": [
+          {"name": "RM Factor 1", "levels": ["Level 1", "Level 2"]}
+        ],
+        "repeatedMeasuresCells": ["beerpos", "beerneg"]
+      }
+    },
+    "AncovaBayesian": {
+      "options": {
+        "dependent": "contNormal",
+        "fixedFactors": ["facGender"],
+        "covariates": ["contGamma"]
+      }
+    }
+  }
+}

@@ -1,0 +1,3463 @@
+{
+  "dataset": "debug.csv",
+  "rowCount": 100,
+  "cases": {
+    "anova_oneway_full": {
+      "analysis": "Anova",
+      "status": "complete",
+      "options": {
+        "barPlotCiInterval": 0.95,
+        "barPlotErrorBarType": "ci",
+        "barPlotErrorBars": false,
+        "barPlotHorizontalAxis": "",
+        "barPlotHorizontalZeroFix": true,
+        "barPlotSeparatePlots": "",
+        "contrastCi": false,
+        "contrastCiLevel": 0.95,
+        "contrastEffectSize": false,
+        "contrasts": [
+          {
+            "contrast": "simple",
+            "variable": [
+              "facFive"
+            ]
+          }
+        ],
+        "customContrasts": [],
+        "dependent": "contNormal",
+        "descriptivePlotCiLevel": 0.95,
+        "descriptivePlotErrorBar": true,
+        "descriptivePlotErrorBarType": "ci",
+        "descriptivePlotHorizontalAxis": "",
+        "descriptivePlotSeparateLines": "",
+        "descriptivePlotSeparatePlot": "",
+        "descriptives": true,
+        "effectSizeCi": false,
+        "effectSizeCiLevel": 0.95,
+        "effectSizeEstimates": true,
+        "effectSizeEtaSquared": true,
+        "effectSizeGeneralEtaSquared": true,
+        "effectSizeOmegaSquared": true,
+        "effectSizePartialEtaSquared": true,
+        "effectSizePartialOmegaSquared": false,
+        "fixedFactors": [
+          "facFive"
+        ],
+        "homogeneityCorrectionBrown": true,
+        "homogeneityCorrectionNone": true,
+        "homogeneityCorrectionWelch": true,
+        "homogeneityTests": true,
+        "kruskalCiLevel": 0.95,
+        "kruskalEffectSizeEstimates": false,
+        "kruskalEpsilon": true,
+        "kruskalEta": false,
+        "kruskalWallisFactors": [
+          "facFive"
+        ],
+        "marginalMeanBootstrap": false,
+        "marginalMeanBootstrapSamples": 1000,
+        "marginalMeanCiCorrection": "none",
+        "marginalMeanComparedToZero": false,
+        "marginalMeanTerms": [
+          {
+            "variable": [
+              "facFive"
+            ]
+          }
+        ],
+        "modelTerms": [
+          {
+            "components": [
+              "facFive"
+            ]
+          }
+        ],
+        "normalizeErrorBarsDescriptives": true,
+        "plotHeight": 320,
+        "plotHeightDescriptivesPlotLegend": 300,
+        "plotHeightDescriptivesPlotNoLegend": 300,
+        "plotHeightQQPlot": 300,
+        "plotWidth": 480,
+        "plotWidthDescriptivesPlotLegend": 430,
+        "plotWidthDescriptivesPlotNoLegend": 350,
+        "plotWidthQQPlot": 300,
+        "postHocCi": true,
+        "postHocCiLevel": 0.95,
+        "postHocConditionalTable": false,
+        "postHocCorrectionBonferroni": true,
+        "postHocCorrectionFdr": false,
+        "postHocCorrectionHolm": true,
+        "postHocCorrectionScheffe": false,
+        "postHocCorrectionSidak": false,
+        "postHocCorrectionTukey": true,
+        "postHocLetterAlpha": 0.05,
+        "postHocLetterTable": false,
+        "postHocSignificanceFlag": false,
+        "postHocTerms": [
+          {
+            "variable": [
+              "facFive"
+            ]
+          }
+        ],
+        "postHocTypeDunn": false,
+        "postHocTypeDunnet": false,
+        "postHocTypeGames": false,
+        "postHocTypeStandard": true,
+        "postHocTypeStandardBootstrap": false,
+        "postHocTypeStandardBootstrapSamples": 1000,
+        "postHocTypeStandardEffectSize": false,
+        "predictionsSavedToData": false,
+        "predictionsSavedToDataColumn": "",
+        "qqPlot": false,
+        "qqPlotCi": false,
+        "qqPlotCiLevel": 0.95,
+        "rainCloudHorizontalAxis": "",
+        "rainCloudHorizontalDisplay": false,
+        "rainCloudSeparatePlots": "",
+        "rainCloudYAxisLabel": "",
+        "randomFactors": [],
+        "residualsSavedToData": false,
+        "residualsSavedToDataColumn": "",
+        "residualsSavedToDataType": "raw",
+        "restrictedAvailableCoefficients": false,
+        "restrictedBootstrap": false,
+        "restrictedBootstrapCiLevel": 0.95,
+        "restrictedBootstrapSamples": 1000,
+        "restrictedHeterogeneityCorrection": "none",
+        "restrictedInformedHypothesisTestForAllModels": false,
+        "restrictedInterceptInclusion": false,
+        "restrictedMarginalMeanForAllModels": false,
+        "restrictedMarginalMeanTerms": [],
+        "restrictedModelComparison": "complement",
+        "restrictedModelComparisonCoefficients": false,
+        "restrictedModelComparisonCoefficientsHighlight": true,
+        "restrictedModelComparisonMatrix": false,
+        "restrictedModelComparisonReference": "Model 1",
+        "restrictedModelComparisonWeights": true,
+        "restrictedModelSummaryForAllModels": false,
+        "restrictedModels": [
+          {
+            "informedHypothesisTest": false,
+            "marginalMean": false,
+            "name": [
+              "Model 1"
+            ],
+            "summary": false,
+            "syntax": ""
+          }
+        ],
+        "simpleEffectSizeCi": false,
+        "simpleEffectSizeCiLevel": 0.95,
+        "simpleEffectSizeEstimates": false,
+        "simpleEffectSizePartialEtaSquared": false,
+        "simpleEffectSizePartialOmegaSquared": true,
+        "simpleMainEffectFactor": "",
+        "simpleMainEffectModeratorFactorOne": "",
+        "simpleMainEffectModeratorFactorTwo": "",
+        "sumOfSquares": "type3",
+        "vovkSellke": true,
+        "wlsWeights": ""
+      },
+      "tables": {
+        "anovaContainer/collection/anovaContainer_anovaTable": {
+          "title": "ANOVA - contNormal",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "Df": 4.0,
+              "F value": 1.0385783726529771,
+              "Mean Sq": 1.1616456970771445,
+              "Pr(>F)": 0.3915251194506608,
+              "Sum Sq": 4.646582788308578,
+              "cases": "facFive",
+              "correction": "None",
+              "eta": 0.04189745603962298,
+              "omega": 0.0015407573097325762,
+              "partialEta": 0.04189745603962298,
+              "vovkSellke": 1.0
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 95.0,
+              "F value": "",
+              "Mean Sq": 1.1184959437483764,
+              "Pr(>F)": "",
+              "Sum Sq": 106.25711465609575,
+              "cases": "Residuals",
+              "correction": "",
+              "eta": "",
+              "omega": "",
+              "partialEta": "",
+              "vovkSellke": ""
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 4.0,
+              "F value": 1.0385783726529771,
+              "Mean Sq": 1.1616456970771445,
+              "Pr(>F)": 0.39224263596123654,
+              "Sum Sq": 4.646582788308578,
+              "cases": "facFive",
+              "correction": "Brown-Forsythe",
+              "eta": 0.04189745603962298,
+              "omega": 0.0015407573097325762,
+              "partialEta": 0.04189745603962298,
+              "vovkSellke": 1.0
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 84.63836871744154,
+              "F value": "",
+              "Mean Sq": 1.2554248890456132,
+              "Pr(>F)": "",
+              "Sum Sq": 106.25711465609575,
+              "cases": "Residuals",
+              "correction": "",
+              "eta": "",
+              "omega": "",
+              "partialEta": "",
+              "vovkSellke": ""
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 4.0,
+              "F value": 1.0042427234691826,
+              "Mean Sq": 1.1616456970771445,
+              "Pr(>F)": 0.41480639157035676,
+              "Sum Sq": 4.646582788308578,
+              "cases": "facFive",
+              "correction": "Welch",
+              "eta": 0.04189745603962298,
+              "omega": 0.0015407573097325762,
+              "partialEta": 0.04189745603962298,
+              "vovkSellke": 1.0
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 47.2376899474265,
+              "F value": "",
+              "Mean Sq": 2.2494138636829044,
+              "Pr(>F)": "",
+              "Sum Sq": 106.25711465609575,
+              "cases": "Residuals",
+              "correction": "",
+              "eta": "",
+              "omega": "",
+              "partialEta": "",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_assumptionsContainer/collection/anovaContainer_assumptionsContainer_leveneTable": {
+          "title": "Test for Equality of Variances (Levene's)",
+          "rows": [
+            {
+              "F": 0.6108351005578208,
+              "df1": 4.0,
+              "df2": 95.0,
+              "p": 0.6558330450489844,
+              "vovkSellke": 1.0
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_contrastContainer/collection/anovaContainer_contrastContainer_simpleContrast_facFive/collection/anovaContainer_contrastContainer_simpleContrast_facFive_contrastTable": {
+          "title": "Simple Contrast - facFive",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "Comparison": "2 - 1",
+              "SE": 0.3344392237385403,
+              "df": 95.0,
+              "estimate": -0.04535041160000025,
+              "p.value": 0.8924233505990122,
+              "t.ratio": -0.1356013540907347
+            },
+            {
+              ".isNewGroup": false,
+              "Comparison": "3 - 1",
+              "SE": 0.3344392237385404,
+              "df": 95.0,
+              "estimate": 0.4812872816499992,
+              "p.value": 0.15341252113105894,
+              "t.ratio": 1.439087426019929
+            },
+            {
+              ".isNewGroup": false,
+              "Comparison": "4 - 1",
+              "SE": 0.33443922373854035,
+              "df": 95.0,
+              "estimate": -0.019325704450000952,
+              "p.value": 0.9540409390343316,
+              "t.ratio": -0.057785400390444344
+            },
+            {
+              ".isNewGroup": false,
+              "Comparison": "5 - 1",
+              "SE": 0.33443922373854035,
+              "df": 95.0,
+              "estimate": 0.3323324494499993,
+              "p.value": 0.3228929829561916,
+              "t.ratio": 0.9937005765502311
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_descriptivesContainer/collection/anovaContainer_descriptivesContainer_tableDescriptives": {
+          "title": "Descriptives - contNormal",
+          "rows": [
+            {
+              "Mean": -0.33853731055,
+              "N": 20,
+              "SD": 0.8506449587281245,
+              "SE": 0.19020999524335894,
+              "coefOfVariation": -2.5127066713743775,
+              "facFive.": "1"
+            },
+            {
+              "Mean": -0.38388772215,
+              "N": 20,
+              "SD": 0.8938463276279932,
+              "SE": 0.1998701150014741,
+              "coefOfVariation": -2.3284056145946037,
+              "facFive.": "2"
+            },
+            {
+              "Mean": 0.1427499711,
+              "N": 20,
+              "SD": 1.070983967161404,
+              "SE": 0.23947929533853018,
+              "coefOfVariation": 7.502516175020116,
+              "facFive.": "3"
+            },
+            {
+              "Mean": -0.35786301500000006,
+              "N": 20,
+              "SD": 1.0454194472391587,
+              "SE": 0.23376289490270136,
+              "coefOfVariation": -2.921283852814906,
+              "facFive.": "4"
+            },
+            {
+              "Mean": -0.0062048611000000056,
+              "N": 20,
+              "SD": 1.352779781389289,
+              "SE": 0.3024907549773755,
+              "coefOfVariation": -218.01934960144197,
+              "facFive.": "5"
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_kruskalContainer/collection/anovaContainer_kruskalContainer_kruskalTable": {
+          "title": "Kruskal-Wallis Test",
+          "rows": [
+            {
+              "df": 4,
+              "factor": "facFive",
+              "p": 0.4938668946078712,
+              "statistic": 3.395999999999958
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_marginalMeansContainer/collection/anovaContainer_marginalMeansContainer_facFive": {
+          "title": "Marginal Means - facFive",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "SE": 0.23648424300028684,
+              "facFive": "1",
+              "lower.CL": -0.808017891279557,
+              "lsmean": -0.3385373105499995,
+              "upper.CL": 0.13094327017955792
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.23648424300028692,
+              "facFive": "2",
+              "lower.CL": -0.8533683028795573,
+              "lsmean": -0.3838877221499998,
+              "upper.CL": 0.08559285857955784
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.2364842430002871,
+              "facFive": "3",
+              "lower.CL": -0.3267306096295583,
+              "lsmean": 0.14274997109999965,
+              "upper.CL": 0.6122305518295577
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.236484243000287,
+              "facFive": "4",
+              "lower.CL": -0.8273435957295583,
+              "lsmean": -0.3578630150000005,
+              "upper.CL": 0.11161756572955728
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.23648424300028706,
+              "facFive": "5",
+              "lower.CL": -0.4756854418295581,
+              "lsmean": -0.0062048611000002085,
+              "upper.CL": 0.4632757196295577
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_postHocContainer/collection/anovaContainer_postHocContainer_postHocStandardContainer/collection/anovaContainer_postHocContainer_postHocStandardContainer_facFive1": {
+          "title": "Post Hoc Comparisons - facFive",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "SE": 0.3344392237385403,
+              "bonferroni": 1.0,
+              "contrast_A": "1",
+              "contrast_B": "2",
+              "df": 95.0,
+              "estimate": 0.04535041160000025,
+              "holm": 1.0,
+              "lower.CL": -0.8846797794789587,
+              "t.ratio": 0.1356013540907347,
+              "tukey": 0.99992248083999,
+              "upper.CL": 0.9753806026789593
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.3344392237385404,
+              "bonferroni": 1.0,
+              "contrast_A": "1",
+              "contrast_B": "3",
+              "df": 95.0,
+              "estimate": -0.4812872816499992,
+              "holm": 1.0,
+              "lower.CL": -1.4113174727289586,
+              "t.ratio": -1.439087426019929,
+              "tukey": 0.6041951429104684,
+              "upper.CL": 0.44874290942896017
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.33443922373854035,
+              "bonferroni": 1.0,
+              "contrast_A": "1",
+              "contrast_B": "4",
+              "df": 95.0,
+              "estimate": 0.019325704450000952,
+              "holm": 1.0,
+              "lower.CL": -0.9107044866289582,
+              "t.ratio": 0.057785400390444344,
+              "tukey": 0.9999974248605453,
+              "upper.CL": 0.94935589552896
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.33443922373854035,
+              "bonferroni": 1.0,
+              "contrast_A": "1",
+              "contrast_B": "5",
+              "df": 95.0,
+              "estimate": -0.3323324494499993,
+              "holm": 1.0,
+              "lower.CL": -1.2623626405289583,
+              "t.ratio": -0.9937005765502311,
+              "tukey": 0.8575748697888868,
+              "upper.CL": 0.5976977416289598
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.3344392237385405,
+              "bonferroni": 1.0,
+              "contrast_A": "2",
+              "contrast_B": "3",
+              "df": 95.0,
+              "estimate": -0.5266376932499994,
+              "holm": 1.0,
+              "lower.CL": -1.456667884328959,
+              "t.ratio": -1.574688780110663,
+              "tukey": 0.5171933098898667,
+              "upper.CL": 0.40339249782896025
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.3344392237385404,
+              "bonferroni": 1.0,
+              "contrast_A": "2",
+              "contrast_B": "4",
+              "df": 95.0,
+              "estimate": -0.0260247071499993,
+              "holm": 1.0,
+              "lower.CL": -0.9560548982289586,
+              "t.ratio": -0.07781595370029033,
+              "tukey": 0.9999915427456254,
+              "upper.CL": 0.9040054839289601
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.33443922373854046,
+              "bonferroni": 1.0,
+              "contrast_A": "2",
+              "contrast_B": "5",
+              "df": 95.0,
+              "estimate": -0.3776828610499996,
+              "holm": 1.0,
+              "lower.CL": -1.307713052128959,
+              "t.ratio": -1.1293019306409655,
+              "tukey": 0.7906561933980892,
+              "upper.CL": 0.5523473300289599
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.3344392237385406,
+              "bonferroni": 1.0,
+              "contrast_A": "3",
+              "contrast_B": "4",
+              "df": 95.0,
+              "estimate": 0.5006129861000002,
+              "holm": 1.0,
+              "lower.CL": -0.42941720497895974,
+              "t.ratio": 1.4968728264103721,
+              "tukey": 0.567061302693785,
+              "upper.CL": 1.43064317717896
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.3344392237385407,
+              "bonferroni": 1.0,
+              "contrast_A": "3",
+              "contrast_B": "5",
+              "df": 95.0,
+              "estimate": 0.14895483219999986,
+              "holm": 1.0,
+              "lower.CL": -0.7810753588789603,
+              "t.ratio": 0.44538684946969737,
+              "tukey": 0.9917272477465882,
+              "upper.CL": 1.07898502327896
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.3344392237385407,
+              "bonferroni": 1.0,
+              "contrast_A": "4",
+              "contrast_B": "5",
+              "df": 95.0,
+              "estimate": -0.35165815390000027,
+              "holm": 1.0,
+              "lower.CL": -1.2816883449789604,
+              "t.ratio": -1.0514859769406746,
+              "tukey": 0.8305476354392303,
+              "upper.CL": 0.5783720371789598
+            }
+          ]
+        }
+      }
+    },
+    "anova_factorial_type2": {
+      "analysis": "Anova",
+      "status": "complete",
+      "options": {
+        "barPlotCiInterval": 0.95,
+        "barPlotErrorBarType": "ci",
+        "barPlotErrorBars": false,
+        "barPlotHorizontalAxis": "",
+        "barPlotHorizontalZeroFix": true,
+        "barPlotSeparatePlots": "",
+        "contrastCi": false,
+        "contrastCiLevel": 0.95,
+        "contrastEffectSize": false,
+        "contrasts": [
+          {
+            "contrast": "none",
+            "variable": [
+              "facExperim"
+            ]
+          },
+          {
+            "contrast": "none",
+            "variable": [
+              "facGender"
+            ]
+          },
+          {
+            "contrast": "none",
+            "variable": [
+              "facExperim",
+              "facGender"
+            ]
+          }
+        ],
+        "customContrasts": [],
+        "dependent": "contNormal",
+        "descriptivePlotCiLevel": 0.95,
+        "descriptivePlotErrorBar": true,
+        "descriptivePlotErrorBarType": "ci",
+        "descriptivePlotHorizontalAxis": "",
+        "descriptivePlotSeparateLines": "",
+        "descriptivePlotSeparatePlot": "",
+        "descriptives": true,
+        "effectSizeCi": false,
+        "effectSizeCiLevel": 0.95,
+        "effectSizeEstimates": true,
+        "effectSizeEtaSquared": true,
+        "effectSizeGeneralEtaSquared": true,
+        "effectSizeOmegaSquared": true,
+        "effectSizePartialEtaSquared": true,
+        "effectSizePartialOmegaSquared": false,
+        "fixedFactors": [
+          "facExperim",
+          "facGender"
+        ],
+        "homogeneityCorrectionBrown": false,
+        "homogeneityCorrectionNone": true,
+        "homogeneityCorrectionWelch": false,
+        "homogeneityTests": true,
+        "kruskalCiLevel": 0.95,
+        "kruskalEffectSizeEstimates": false,
+        "kruskalEpsilon": true,
+        "kruskalEta": false,
+        "kruskalWallisFactors": [],
+        "marginalMeanBootstrap": false,
+        "marginalMeanBootstrapSamples": 1000,
+        "marginalMeanCiCorrection": "none",
+        "marginalMeanComparedToZero": false,
+        "marginalMeanTerms": [],
+        "modelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ]
+          },
+          {
+            "components": [
+              "facGender"
+            ]
+          },
+          {
+            "components": [
+              "facExperim",
+              "facGender"
+            ]
+          }
+        ],
+        "normalizeErrorBarsDescriptives": true,
+        "plotHeight": 320,
+        "plotHeightDescriptivesPlotLegend": 300,
+        "plotHeightDescriptivesPlotNoLegend": 300,
+        "plotHeightQQPlot": 300,
+        "plotWidth": 480,
+        "plotWidthDescriptivesPlotLegend": 430,
+        "plotWidthDescriptivesPlotNoLegend": 350,
+        "plotWidthQQPlot": 300,
+        "postHocCi": true,
+        "postHocCiLevel": 0.95,
+        "postHocConditionalTable": false,
+        "postHocCorrectionBonferroni": true,
+        "postHocCorrectionFdr": false,
+        "postHocCorrectionHolm": true,
+        "postHocCorrectionScheffe": false,
+        "postHocCorrectionSidak": false,
+        "postHocCorrectionTukey": true,
+        "postHocLetterAlpha": 0.05,
+        "postHocLetterTable": false,
+        "postHocSignificanceFlag": false,
+        "postHocTerms": [],
+        "postHocTypeDunn": false,
+        "postHocTypeDunnet": false,
+        "postHocTypeGames": false,
+        "postHocTypeStandard": true,
+        "postHocTypeStandardBootstrap": false,
+        "postHocTypeStandardBootstrapSamples": 1000,
+        "postHocTypeStandardEffectSize": false,
+        "predictionsSavedToData": false,
+        "predictionsSavedToDataColumn": "",
+        "qqPlot": false,
+        "qqPlotCi": false,
+        "qqPlotCiLevel": 0.95,
+        "rainCloudHorizontalAxis": "",
+        "rainCloudHorizontalDisplay": false,
+        "rainCloudSeparatePlots": "",
+        "rainCloudYAxisLabel": "",
+        "randomFactors": [],
+        "residualsSavedToData": false,
+        "residualsSavedToDataColumn": "",
+        "residualsSavedToDataType": "raw",
+        "restrictedAvailableCoefficients": false,
+        "restrictedBootstrap": false,
+        "restrictedBootstrapCiLevel": 0.95,
+        "restrictedBootstrapSamples": 1000,
+        "restrictedHeterogeneityCorrection": "none",
+        "restrictedInformedHypothesisTestForAllModels": false,
+        "restrictedInterceptInclusion": false,
+        "restrictedMarginalMeanForAllModels": false,
+        "restrictedMarginalMeanTerms": [],
+        "restrictedModelComparison": "complement",
+        "restrictedModelComparisonCoefficients": false,
+        "restrictedModelComparisonCoefficientsHighlight": true,
+        "restrictedModelComparisonMatrix": false,
+        "restrictedModelComparisonReference": "Model 1",
+        "restrictedModelComparisonWeights": true,
+        "restrictedModelSummaryForAllModels": false,
+        "restrictedModels": [
+          {
+            "informedHypothesisTest": false,
+            "marginalMean": false,
+            "name": [
+              "Model 1"
+            ],
+            "summary": false,
+            "syntax": ""
+          }
+        ],
+        "simpleEffectSizeCi": false,
+        "simpleEffectSizeCiLevel": 0.95,
+        "simpleEffectSizeEstimates": false,
+        "simpleEffectSizePartialEtaSquared": false,
+        "simpleEffectSizePartialOmegaSquared": true,
+        "simpleMainEffectFactor": "facExperim",
+        "simpleMainEffectModeratorFactorOne": "facGender",
+        "simpleMainEffectModeratorFactorTwo": "",
+        "sumOfSquares": "type2",
+        "vovkSellke": true,
+        "wlsWeights": ""
+      },
+      "tables": {
+        "anovaContainer/collection/anovaContainer_anovaTable": {
+          "title": "ANOVA - contNormal",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "Df": 1.0,
+              "F value": 3.218981118481894e-05,
+              "Mean Sq": 3.5192309923104403e-05,
+              "Pr(>F)": 0.9954849146210374,
+              "Sum Sq": 3.5192309923104403e-05,
+              "cases": "facExperim",
+              "eta": 3.177073083891931e-07,
+              "omega": 0.0,
+              "partialEta": 3.353104207420813e-07,
+              "vovkSellke": 1.0
+            },
+            {
+              ".isNewGroup": false,
+              "Df": 1.0,
+              "F value": 4.824531042958863,
+              "Mean Sq": 5.27453829171634,
+              "Pr(>F)": 0.03046492728970108,
+              "Sum Sq": 5.27453829171634,
+              "cases": "facGender",
+              "eta": 0.047617202943440885,
+              "omega": 0.03737847488307184,
+              "partialEta": 0.047850766009546304,
+              "vovkSellke": 3.4588619830349754
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 1.0,
+              "F value": 0.4945135867856857,
+              "Mean Sq": 0.5406392509551381,
+              "Pr(>F)": 0.4836227372002333,
+              "Sum Sq": 0.5406392509551381,
+              "cases": "facExperim ✻ facGender",
+              "eta": 0.004880754960552887,
+              "omega": 0.0,
+              "partialEta": 0.005124784491927904,
+              "vovkSellke": 1.0
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 96.0,
+              "F value": "",
+              "Mean Sq": 1.0932748167128572,
+              "Pr(>F)": "",
+              "Sum Sq": 104.95438240443428,
+              "cases": "Residuals",
+              "eta": "",
+              "omega": "",
+              "partialEta": "",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_assumptionsContainer/collection/anovaContainer_assumptionsContainer_leveneTable": {
+          "title": "Test for Equality of Variances (Levene's)",
+          "rows": [
+            {
+              "F": 3.2404218831012956,
+              "df1": 3.0,
+              "df2": 96.0,
+              "p": 0.025468901068550175,
+              "vovkSellke": 3.9354471697071665
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_descriptivesContainer/collection/anovaContainer_descriptivesContainer_tableDescriptives": {
+          "title": "Descriptives - contNormal",
+          "rows": [
+            {
+              "Mean": -0.48337836455172417,
+              "N": 29,
+              "SD": 1.0321534887764376,
+              "SE": 0.1916660911489645,
+              "coefOfVariation": -2.135291035902356,
+              "facExperim.": "control",
+              "facGender.": "f"
+            },
+            {
+              "Mean": 0.13091923233333333,
+              "N": 21,
+              "SD": 1.4502282900343695,
+              "SE": 0.316465757811851,
+              "coefOfVariation": 11.077274623349032,
+              "facExperim.": "control",
+              "facGender.": "m"
+            },
+            {
+              "Mean": -0.3356047109523809,
+              "N": 21,
+              "SD": 0.7789465693864777,
+              "SE": 0.1699800769780812,
+              "coefOfVariation": -2.3210239426496093,
+              "facExperim.": "experimental",
+              "facGender.": "f"
+            },
+            {
+              "Mean": -0.019258314862068974,
+              "N": 29,
+              "SD": 0.8645073390153742,
+              "SE": 0.16053498267500316,
+              "coefOfVariation": -44.89008229469241,
+              "facExperim.": "experimental",
+              "facGender.": "m"
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_simpleEffectsContainer/collection/anovaContainer_simpleEffectsContainer_simpleEffectsTable": {
+          "title": "Simple Main Effects - facExperim",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "Df": 1.0,
+              "F value": 0.24328311399556815,
+              "Mean Sq": 0.2659753018628379,
+              "Pr(>F)": 0.6229712988225682,
+              "Sum Sq": 0.2659753018628379,
+              "modOne": "f"
+            },
+            {
+              ".isNewGroup": false,
+              "Df": 1.0,
+              "F value": 0.2512626626013023,
+              "Mean Sq": 0.2746991414022233,
+              "Pr(>F)": 0.6173348992366083,
+              "Sum Sq": 0.2746991414022233,
+              "modOne": "m"
+            }
+          ]
+        }
+      }
+    },
+    "ancova_factorial": {
+      "analysis": "Ancova",
+      "status": "complete",
+      "options": {
+        "barPlotCiInterval": 0.95,
+        "barPlotErrorBarType": "ci",
+        "barPlotErrorBars": false,
+        "barPlotHorizontalAxis": "",
+        "barPlotHorizontalZeroFix": true,
+        "barPlotSeparatePlots": "",
+        "contrastCi": false,
+        "contrastCiLevel": 0.95,
+        "contrastEffectSize": false,
+        "contrasts": [
+          {
+            "contrast": "none",
+            "variable": [
+              "facExperim"
+            ]
+          },
+          {
+            "contrast": "none",
+            "variable": [
+              "facGender"
+            ]
+          },
+          {
+            "contrast": "none",
+            "variable": [
+              "facExperim",
+              "facGender"
+            ]
+          }
+        ],
+        "covariates": [
+          "contcor1"
+        ],
+        "customContrasts": [],
+        "dependent": "contNormal",
+        "descriptivePlotCiLevel": 0.95,
+        "descriptivePlotErrorBar": true,
+        "descriptivePlotErrorBarType": "ci",
+        "descriptivePlotHorizontalAxis": "",
+        "descriptivePlotSeparateLines": "",
+        "descriptivePlotSeparatePlot": "",
+        "descriptives": true,
+        "effectSizeCi": false,
+        "effectSizeCiLevel": 0.95,
+        "effectSizeEstimates": true,
+        "effectSizeEtaSquared": true,
+        "effectSizeGeneralEtaSquared": false,
+        "effectSizeOmegaSquared": true,
+        "effectSizePartialEtaSquared": true,
+        "effectSizePartialOmegaSquared": false,
+        "factorCovariateIndependenceCheck": false,
+        "fixedFactors": [
+          "facExperim",
+          "facGender"
+        ],
+        "homogeneityCorrectionBrown": false,
+        "homogeneityCorrectionNone": true,
+        "homogeneityCorrectionWelch": false,
+        "homogeneityTests": true,
+        "kruskalCiLevel": 0.95,
+        "kruskalEffectSizeEstimates": false,
+        "kruskalEpsilon": true,
+        "kruskalEta": false,
+        "kruskalWallisFactors": [],
+        "marginalMeanBootstrap": false,
+        "marginalMeanBootstrapSamples": 1000,
+        "marginalMeanCiCorrection": "none",
+        "marginalMeanComparedToZero": false,
+        "marginalMeanTerms": [
+          {
+            "variable": [
+              "facExperim"
+            ]
+          },
+          {
+            "variable": [
+              "facGender"
+            ]
+          }
+        ],
+        "modelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ]
+          },
+          {
+            "components": [
+              "facGender"
+            ]
+          },
+          {
+            "components": [
+              "contcor1"
+            ]
+          },
+          {
+            "components": [
+              "facExperim",
+              "facGender"
+            ]
+          }
+        ],
+        "normalizeErrorBarsDescriptives": true,
+        "plotHeight": 320,
+        "plotHeightDescriptivesPlotLegend": 300,
+        "plotHeightDescriptivesPlotNoLegend": 300,
+        "plotHeightQQPlot": 300,
+        "plotWidth": 480,
+        "plotWidthDescriptivesPlotLegend": 430,
+        "plotWidthDescriptivesPlotNoLegend": 350,
+        "plotWidthQQPlot": 300,
+        "postHocCi": false,
+        "postHocCiLevel": 0.95,
+        "postHocConditionalTable": false,
+        "postHocCorrectionBonferroni": false,
+        "postHocCorrectionFdr": false,
+        "postHocCorrectionHolm": false,
+        "postHocCorrectionScheffe": false,
+        "postHocCorrectionSidak": false,
+        "postHocCorrectionTukey": true,
+        "postHocLetterAlpha": 0.05,
+        "postHocLetterTable": false,
+        "postHocSignificanceFlag": false,
+        "postHocTerms": [
+          {
+            "variable": [
+              "facExperim"
+            ]
+          }
+        ],
+        "postHocTypeDunn": false,
+        "postHocTypeDunnet": false,
+        "postHocTypeGames": false,
+        "postHocTypeStandard": true,
+        "postHocTypeStandardBootstrap": false,
+        "postHocTypeStandardBootstrapSamples": 1000,
+        "postHocTypeStandardEffectSize": false,
+        "predictionsSavedToData": false,
+        "predictionsSavedToDataColumn": "",
+        "qqPlot": false,
+        "qqPlotCi": false,
+        "qqPlotCiLevel": 0.95,
+        "rainCloudHorizontalAxis": "",
+        "rainCloudHorizontalDisplay": false,
+        "rainCloudSeparatePlots": "",
+        "rainCloudYAxisLabel": "",
+        "randomFactors": [],
+        "residualsSavedToData": false,
+        "residualsSavedToDataColumn": "",
+        "residualsSavedToDataType": "raw",
+        "restrictedAvailableCoefficients": false,
+        "restrictedBootstrap": false,
+        "restrictedBootstrapCiLevel": 0.95,
+        "restrictedBootstrapSamples": 1000,
+        "restrictedHeterogeneityCorrection": "none",
+        "restrictedInformedHypothesisTestForAllModels": false,
+        "restrictedInterceptInclusion": false,
+        "restrictedMarginalMeanForAllModels": false,
+        "restrictedMarginalMeanTerms": [],
+        "restrictedModelComparison": "complement",
+        "restrictedModelComparisonCoefficients": false,
+        "restrictedModelComparisonCoefficientsHighlight": true,
+        "restrictedModelComparisonMatrix": false,
+        "restrictedModelComparisonReference": "Model 1",
+        "restrictedModelComparisonWeights": true,
+        "restrictedModelSummaryForAllModels": false,
+        "restrictedModels": [
+          {
+            "informedHypothesisTest": false,
+            "marginalMean": false,
+            "name": [
+              "Model 1"
+            ],
+            "summary": false,
+            "syntax": ""
+          }
+        ],
+        "simpleEffectSizeCi": false,
+        "simpleEffectSizeCiLevel": 0.95,
+        "simpleEffectSizeEstimates": false,
+        "simpleEffectSizePartialEtaSquared": false,
+        "simpleEffectSizePartialOmegaSquared": true,
+        "simpleMainEffectFactor": "",
+        "simpleMainEffectModeratorFactorOne": "",
+        "simpleMainEffectModeratorFactorTwo": "",
+        "sumOfSquares": "type3",
+        "vovkSellke": false,
+        "wlsWeights": ""
+      },
+      "tables": {
+        "anovaContainer/collection/anovaContainer_anovaTable": {
+          "title": "ANCOVA - contNormal",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "Df": 1.0,
+              "F value": 0.01829094939620886,
+              "Mean Sq": 0.01962397367216795,
+              "Pr(>F)": 0.8927050771594721,
+              "Sum Sq": 0.01962397367216795,
+              "cases": "facExperim",
+              "eta": 0.000177103883347859,
+              "omega": 0.0,
+              "partialEta": 0.00019249924633931852
+            },
+            {
+              ".isNewGroup": false,
+              "Df": 1.0,
+              "F value": 5.0902136523825225,
+              "Mean Sq": 5.461182825248457,
+              "Pr(>F)": 0.026354448388007125,
+              "Sum Sq": 5.461182825248457,
+              "cases": "facGender",
+              "eta": 0.049286485101428655,
+              "omega": 0.039224097450554996,
+              "partialEta": 0.050856257236706934
+            },
+            {
+              ".isNewGroup": false,
+              "Df": 1.0,
+              "F value": 2.825003719431794,
+              "Mean Sq": 3.0308868836188765,
+              "Pr(>F)": 0.09609190999332017,
+              "Sum Sq": 3.0308868836188765,
+              "cases": "contcor1",
+              "eta": 0.027353371240927307,
+              "omega": 0.01750131651360577,
+              "partialEta": 0.028878135568837598
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 1.0,
+              "F value": 0.34457373124594365,
+              "Mean Sq": 0.369685885823543,
+              "Pr(>F)": 0.5585934619090687,
+              "Sum Sq": 0.369685885823543,
+              "cases": "facExperim ✻ facGender",
+              "eta": 0.003336368418140545,
+              "omega": 0.0,
+              "partialEta": 0.0036139836569747154
+            },
+            {
+              ".isNewGroup": true,
+              "Df": 95.0,
+              "F value": "",
+              "Mean Sq": 1.0728789002191095,
+              "Pr(>F)": "",
+              "Sum Sq": 101.92349552081541,
+              "cases": "Residuals",
+              "eta": "",
+              "omega": "",
+              "partialEta": ""
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_assumptionsContainer/collection/anovaContainer_assumptionsContainer_leveneTable": {
+          "title": "Test for Equality of Variances (Levene's)",
+          "rows": [
+            {
+              "F": 2.414999336256493,
+              "df1": 3.0,
+              "df2": 96.0,
+              "p": 0.07124300631847721
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_descriptivesContainer/collection/anovaContainer_descriptivesContainer_tableDescriptives": {
+          "title": "Descriptives - contNormal",
+          "rows": [
+            {
+              "Mean": -0.48337836455172417,
+              "N": 29,
+              "SD": 1.0321534887764376,
+              "SE": 0.1916660911489645,
+              "coefOfVariation": -2.135291035902356,
+              "facExperim.": "control",
+              "facGender.": "f"
+            },
+            {
+              "Mean": 0.13091923233333333,
+              "N": 21,
+              "SD": 1.4502282900343695,
+              "SE": 0.316465757811851,
+              "coefOfVariation": 11.077274623349032,
+              "facExperim.": "control",
+              "facGender.": "m"
+            },
+            {
+              "Mean": -0.3356047109523809,
+              "N": 21,
+              "SD": 0.7789465693864777,
+              "SE": 0.1699800769780812,
+              "coefOfVariation": -2.3210239426496093,
+              "facExperim.": "experimental",
+              "facGender.": "f"
+            },
+            {
+              "Mean": -0.019258314862068974,
+              "N": 29,
+              "SD": 0.8645073390153742,
+              "SE": 0.16053498267500316,
+              "coefOfVariation": -44.89008229469241,
+              "facExperim.": "experimental",
+              "facGender.": "m"
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_marginalMeansContainer/collection/anovaContainer_marginalMeansContainer_facExperim": {
+          "title": "Marginal Means - facExperim",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "SE": 0.14873527355886126,
+              "facExperim": "control",
+              "lower.CL": -0.4883860910806244,
+              "lsmean": -0.19310923999123036,
+              "upper.CL": 0.10216761109816369
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.1485912818242011,
+              "facExperim": "experimental",
+              "lower.CL": -0.45961712527987997,
+              "lsmean": -0.16462613392621647,
+              "upper.CL": 0.130364857427447
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_marginalMeansContainer/collection/anovaContainer_marginalMeansContainer_facGender": {
+          "title": "Marginal Means - facGender",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "SE": 0.14844142772863045,
+              "facGender": "f",
+              "lower.CL": -0.7103682653436828,
+              "lsmean": -0.4156747719836304,
+              "upper.CL": -0.12098127862357799
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.14840113973489705,
+              "facGender": "m",
+              "lower.CL": -0.23667411351388037,
+              "lsmean": 0.05793939806618357,
+              "upper.CL": 0.3525529096462475
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_postHocContainer/collection/anovaContainer_postHocContainer_postHocStandardContainer/collection/anovaContainer_postHocContainer_postHocStandardContainer_facExperim1": {
+          "title": "Post Hoc Comparisons - facExperim",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "SE": 0.21060526446821248,
+              "contrast_A": "control",
+              "contrast_B": "experimental",
+              "df": 95.0,
+              "estimate": -0.02848310606501388,
+              "t.ratio": -0.13524403645338579,
+              "tukey": 0.8927050771594842
+            }
+          ]
+        }
+      }
+    },
+    "rm_anova_mixed": {
+      "analysis": "AnovaRepeatedMeasures",
+      "status": "complete",
+      "options": {
+        "barPlotCiInterval": 0.95,
+        "barPlotErrorBarType": "ci",
+        "barPlotErrorBars": false,
+        "barPlotHorizontalAxis": "",
+        "barPlotHorizontalZeroFix": true,
+        "barPlotSeparatePlots": "",
+        "betweenModelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ]
+          }
+        ],
+        "betweenSubjectFactors": [
+          "facExperim"
+        ],
+        "conoverTest": false,
+        "contrastCi": false,
+        "contrastCiLevel": 0.95,
+        "contrastEffectSize": false,
+        "contrasts": [
+          {
+            "contrast": "none",
+            "variable": [
+              "RM Factor 1"
+            ]
+          },
+          {
+            "contrast": "none",
+            "variable": [
+              "facExperim"
+            ]
+          },
+          {
+            "contrast": "none",
+            "variable": [
+              "facExperim",
+              "RM Factor 1"
+            ]
+          }
+        ],
+        "covariates": [],
+        "customContrasts": [],
+        "descriptivePlotCiLevel": 0.95,
+        "descriptivePlotErrorBar": true,
+        "descriptivePlotErrorBarPooled": false,
+        "descriptivePlotErrorBarType": "ci",
+        "descriptivePlotHorizontalAxis": "",
+        "descriptivePlotSeparateLines": "",
+        "descriptivePlotSeparatePlot": "",
+        "descriptivePlotYAxisLabel": "",
+        "descriptives": true,
+        "effectSizeCi": false,
+        "effectSizeCiLevel": 0.95,
+        "effectSizeEstimates": true,
+        "effectSizeEtaSquared": true,
+        "effectSizeGeneralEtaSquared": true,
+        "effectSizeOmegaSquared": true,
+        "effectSizePartialEtaSquared": true,
+        "effectSizePartialOmegaSquared": false,
+        "friedmanBetweenFactor": "",
+        "friedmanWithinFactor": [],
+        "homogeneityTests": true,
+        "labelYAxisTwo": "",
+        "marginalMeanBootstrap": false,
+        "marginalMeanBootstrapSamples": 1000,
+        "marginalMeanCiCorrection": "none",
+        "marginalMeanComparedToZero": false,
+        "marginalMeanTerms": [
+          {
+            "variable": [
+              "RM Factor 1"
+            ]
+          },
+          {
+            "variable": [
+              "facExperim"
+            ]
+          }
+        ],
+        "normalizeErrorBarsBarplot": true,
+        "normalizeErrorBarsDescriptives": true,
+        "plotHeight": 320,
+        "plotHeightDescriptivesPlotLegend": 300,
+        "plotHeightDescriptivesPlotNoLegend": 300,
+        "plotHeightQQPlot": 300,
+        "plotWidth": 480,
+        "plotWidthDescriptivesPlotLegend": 430,
+        "plotWidthDescriptivesPlotNoLegend": 350,
+        "plotWidthQQPlot": 300,
+        "poolErrorTermFollowup": false,
+        "postHocCi": false,
+        "postHocCiLevel": 0.95,
+        "postHocConditionalTable": false,
+        "postHocCorrectionBonferroni": false,
+        "postHocCorrectionFdr": false,
+        "postHocCorrectionHolm": true,
+        "postHocCorrectionScheffe": false,
+        "postHocCorrectionTukey": false,
+        "postHocEffectSize": false,
+        "postHocLetterAlpha": 0.05,
+        "postHocLetterTable": false,
+        "postHocSignificanceFlag": false,
+        "postHocTerms": [
+          {
+            "variable": [
+              "RM Factor 1"
+            ]
+          }
+        ],
+        "qqPlot": false,
+        "qqPlotCi": false,
+        "qqPlotCiLevel": 0.95,
+        "rainCloudHorizontalAxis": "",
+        "rainCloudHorizontalDisplay": false,
+        "rainCloudSeparatePlots": "",
+        "rainCloudYAxisLabel": "",
+        "repeatedMeasuresCells": [
+          "contNormal",
+          "contcor1",
+          "contcor2"
+        ],
+        "repeatedMeasuresFactors": [
+          {
+            "levels": [
+              "T1",
+              "T2",
+              "T3"
+            ],
+            "name": "RM Factor 1"
+          }
+        ],
+        "restrictedAvailableCoefficients": false,
+        "restrictedBootstrap": false,
+        "restrictedBootstrapCiLevel": 0.95,
+        "restrictedBootstrapSamples": 1000,
+        "restrictedHeterogeneityCorrection": "none",
+        "restrictedInformedHypothesisTestForAllModels": false,
+        "restrictedInterceptInclusion": false,
+        "restrictedMarginalMeanForAllModels": false,
+        "restrictedMarginalMeanTerms": [],
+        "restrictedModelComparison": "complement",
+        "restrictedModelComparisonCoefficients": false,
+        "restrictedModelComparisonCoefficientsHighlight": true,
+        "restrictedModelComparisonMatrix": false,
+        "restrictedModelComparisonReference": "Model 1",
+        "restrictedModelComparisonWeights": true,
+        "restrictedModelSummaryForAllModels": false,
+        "restrictedModels": [
+          {
+            "informedHypothesisTest": false,
+            "marginalMean": false,
+            "name": [
+              "Model 1"
+            ],
+            "summary": false,
+            "syntax": ""
+          }
+        ],
+        "simpleEffectSizeCi": false,
+        "simpleEffectSizeCiLevel": 0.95,
+        "simpleEffectSizeEstimates": false,
+        "simpleEffectSizePartialEtaSquared": false,
+        "simpleEffectSizePartialOmegaSquared": true,
+        "simpleMainEffectErrorTermPooled": false,
+        "simpleMainEffectFactor": "",
+        "simpleMainEffectModeratorFactorOne": "",
+        "simpleMainEffectModeratorFactorTwo": "",
+        "sphericityCorrectionGreenhouseGeisser": true,
+        "sphericityCorrectionHuynhFeldt": true,
+        "sphericityCorrectionNone": true,
+        "sphericityTests": true,
+        "sumOfSquares": "type3",
+        "usePooledStandErrorCITwo": false,
+        "vovkSellke": false,
+        "withinModelTerms": [
+          {
+            "components": [
+              "RM Factor 1"
+            ]
+          }
+        ]
+      },
+      "tables": {
+        "rmAnovaContainer/collection/rmAnovaContainer_assumptionsContainer/collection/rmAnovaContainer_assumptionsContainer_rmAnovaLevenesTable": {
+          "title": "Test for Equality of Variances (Levene's)",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "F": 3.1459013381034957,
+              "case": "contNormal",
+              "df1": 1.0,
+              "df2": 98.0,
+              "p": 0.07922412969043977
+            },
+            {
+              ".isNewGroup": false,
+              "F": 0.04358517081733214,
+              "case": "contcor1",
+              "df1": 1.0,
+              "df2": 98.0,
+              "p": 0.8350606288403166
+            },
+            {
+              ".isNewGroup": false,
+              "F": 0.42283253998282644,
+              "case": "contcor2",
+              "df1": 1.0,
+              "df2": 98.0,
+              "p": 0.5170485384001948
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_assumptionsContainer/collection/rmAnovaContainer_assumptionsContainer_sphericityTable": {
+          "title": "Test of Sphericity",
+          "rows": [
+            {
+              ".isNewGroup": false,
+              "GG eps": 0.7703506985561485,
+              "HF eps": 0.7802743773507544,
+              "LB": 0.5,
+              "Test statistic": 0.7018899289969135,
+              "approxChi": 34.335932304431864,
+              "case": "RM Factor 1",
+              "dfSphericity": 2.0,
+              "p-value": 3.499830685439194e-08
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_betweenTable": {
+          "title": "Between Subjects Effects",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "F value": 0.7795430028721436,
+              "Mean Sq": 1.276165496651902,
+              "Pr(>F)": 0.37944163598772873,
+              "Sum Sq": 1.276165496651902,
+              "case": "facExperim",
+              "eta": 0.004035155119632518,
+              "genEta": 0.004111592679057328,
+              "num Df": 1.0,
+              "omega": 0.0,
+              "partialEta": 0.007891745387498678
+            },
+            {
+              ".isNewGroup": true,
+              "F value": "",
+              "Mean Sq": 1.6370687594526607,
+              "Pr(>F)": "",
+              "Sum Sq": 160.43273842636074,
+              "case": "Residuals",
+              "eta": "",
+              "genEta": "",
+              "num Df": 98.0,
+              "omega": "",
+              "partialEta": ""
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_descriptivesContainer/collection/rmAnovaContainer_descriptivesContainer_tableDescriptives": {
+          "title": "Descriptives",
+          "rows": [
+            {
+              "Mean": -0.22537337386,
+              "N": 50,
+              "RM Factor 1.": "T1",
+              "SD": 1.2494002518315206,
+              "SE": 0.17669187809724968,
+              "coefOfVariation": -5.5436905896773645,
+              "facExperim.": "control"
+            },
+            {
+              "Mean": -0.15212380122,
+              "N": 50,
+              "RM Factor 1.": "T1",
+              "SD": 0.8364223065832124,
+              "SE": 0.11828797698413658,
+              "coefOfVariation": -5.49830006793997,
+              "facExperim.": "experimental"
+            },
+            {
+              "Mean": 0.14160953566,
+              "N": 50,
+              "RM Factor 1.": "T2",
+              "SD": 1.0384509514256441,
+              "SE": 0.146859141936539,
+              "coefOfVariation": 7.333199325777975,
+              "facExperim.": "control"
+            },
+            {
+              "Mean": -0.03651218991999999,
+              "N": 50,
+              "RM Factor 1.": "T2",
+              "SD": 0.9868947838755175,
+              "SE": 0.13956799879920215,
+              "coefOfVariation": -27.029186308404196,
+              "facExperim.": "experimental"
+            },
+            {
+              "Mean": 0.21291743561999998,
+              "N": 50,
+              "RM Factor 1.": "T3",
+              "SD": 1.047538518937418,
+              "SE": 0.14814431805895217,
+              "coefOfVariation": 4.9199283087693715,
+              "facExperim.": "control"
+            },
+            {
+              "Mean": -0.07354129394,
+              "N": 50,
+              "RM Factor 1.": "T3",
+              "SD": 0.9476318262980116,
+              "SE": 0.13401537808870329,
+              "coefOfVariation": -12.885710537961899,
+              "facExperim.": "experimental"
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_marginalMeansContainer/collection/rmAnovaContainer_marginalMeansContainer_RM Factor 1": {
+          "title": "Marginal Means - RM Factor 1",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "RM Factor 1": "T1",
+              "SE": 0.10631564476187522,
+              "lower.CL": -0.39972852447502655,
+              "lsmean": -0.18874858754000007,
+              "upper.CL": 0.022231349395026412
+            },
+            {
+              ".isNewGroup": false,
+              "RM Factor 1": "T2",
+              "SE": 0.10130009113908857,
+              "lower.CL": -0.14847806113426426,
+              "lsmean": 0.05254867287,
+              "upper.CL": 0.2535754068742643
+            },
+            {
+              ".isNewGroup": false,
+              "RM Factor 1": "T3",
+              "SE": 0.09988350781962217,
+              "lower.CL": -0.12852749967018381,
+              "lsmean": 0.06968807083999981,
+              "upper.CL": 0.2679036413501834
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_marginalMeansContainer/collection/rmAnovaContainer_marginalMeansContainer_facExperim": {
+          "title": "Marginal Means - facExperim",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "SE": 0.10446909461503148,
+              "facExperim": "control",
+              "lower.CL": -0.16426431912549744,
+              "lsmean": 0.04305119913999979,
+              "upper.CL": 0.25036671740549704
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.10446909461503148,
+              "facExperim": "experimental",
+              "lower.CL": -0.2947079466254972,
+              "lsmean": -0.08739242835999997,
+              "upper.CL": 0.11992308990549727
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_postHocStandardContainer/collection/rmAnovaContainer_postHocStandardContainer_RM Factor 11": {
+          "title": "Post Hoc Comparisons - RM Factor 1",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "SE": 0.13421564262434565,
+              "contrast_A": "T1",
+              "contrast_B": "T2",
+              "df": 98.0,
+              "estimate": -0.24129726041000008,
+              "holm": 0.22216266675170587,
+              "t.ratio": -1.7978326198933734
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.1431322168756926,
+              "contrast_A": "T1",
+              "contrast_B": "T3",
+              "df": 98.0,
+              "estimate": -0.25843665837999985,
+              "holm": 0.22216266675170587,
+              "t.ratio": -1.8055799317664925
+            },
+            {
+              ".isNewGroup": true,
+              "SE": 0.08373521806518477,
+              "contrast_A": "T2",
+              "contrast_B": "T3",
+              "df": 98.0,
+              "estimate": -0.01713939796999981,
+              "holm": 0.8382422407534514,
+              "t.ratio": -0.2046856551643231
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_withinAnovaTable": {
+          "title": "Within Subjects Effects",
+          "rows": [
+            {
+              ".footnotes": {
+                "F value": [
+                  1
+                ],
+                "Mean Sq": [
+                  1
+                ],
+                "Pr(F)": [
+                  1
+                ],
+                "Sum Sq": [
+                  1
+                ],
+                "num Df": [
+                  1
+                ],
+                "p": [
+                  1
+                ]
+              },
+              ".isNewGroup": true,
+              "F value": 2.753272229532135,
+              "Mean Sq": 2.088460553979436,
+              "Sum Sq": 4.176921107958872,
+              "case": "RM Factor 1",
+              "correction": "None",
+              "eta": 0.013207162109695211,
+              "genEta": 0.013332739653783383,
+              "num Df": 2.0,
+              "omega": 0.008366955597411421,
+              "p": 0.06618472169933387,
+              "partialEta": 0.027326876523273005
+            },
+            {
+              ".isNewGroup": false,
+              "F value": 2.753272229532135,
+              "Mean Sq": 2.7110516780133933,
+              "Sum Sq": 4.176921107958872,
+              "case": "RM Factor 1",
+              "correction": "Greenhouse-Geisser",
+              "eta": 0.013207162109695211,
+              "genEta": 0.013332739653783383,
+              "num Df": 1.540701397112297,
+              "omega": 0.008366955597411421,
+              "p": 0.08064503596058743,
+              "partialEta": 0.027326876523273005
+            },
+            {
+              ".isNewGroup": false,
+              "F value": 2.753272229532135,
+              "Mean Sq": 2.6765720041587584,
+              "Sum Sq": 4.176921107958872,
+              "case": "RM Factor 1",
+              "correction": "Huynh-Feldt",
+              "eta": 0.013207162109695211,
+              "genEta": 0.013332739653783383,
+              "num Df": 1.5605487547015089,
+              "omega": 0.008366955597411421,
+              "p": 0.07996927747983223,
+              "partialEta": 0.027326876523273005
+            },
+            {
+              ".footnotes": {
+                "F value": [
+                  1
+                ],
+                "Mean Sq": [
+                  1
+                ],
+                "Pr(F)": [
+                  1
+                ],
+                "Sum Sq": [
+                  1
+                ],
+                "num Df": [
+                  1
+                ],
+                "p": [
+                  1
+                ]
+              },
+              ".isNewGroup": true,
+              "F value": 1.1223048044725061,
+              "Mean Sq": 0.851310411132404,
+              "Sum Sq": 1.702620822264808,
+              "case": "RM Factor 1 ✻ facExperim",
+              "correction": "None",
+              "eta": 0.005383580065265454,
+              "genEta": 0.005478034066431937,
+              "num Df": 2.0,
+              "omega": 0.0005836622808111317,
+              "p": 0.32761141518548187,
+              "partialEta": 0.01132242441987554
+            },
+            {
+              ".isNewGroup": false,
+              "F value": 1.1223048044725061,
+              "Mean Sq": 1.1050946182407526,
+              "Sum Sq": 1.702620822264808,
+              "case": "RM Factor 1 ✻ facExperim",
+              "correction": "Greenhouse-Geisser",
+              "eta": 0.005383580065265454,
+              "genEta": 0.005478034066431937,
+              "num Df": 1.540701397112297,
+              "omega": 0.0005836622808111317,
+              "p": 0.3162194490775556,
+              "partialEta": 0.01132242441987554
+            },
+            {
+              ".isNewGroup": false,
+              "F value": 1.1223048044725061,
+              "Mean Sq": 1.0910398134856567,
+              "Sum Sq": 1.702620822264808,
+              "case": "RM Factor 1 ✻ facExperim",
+              "correction": "Huynh-Feldt",
+              "eta": 0.005383580065265454,
+              "genEta": 0.005478034066431937,
+              "num Df": 1.5605487547015089,
+              "omega": 0.0005836622808111317,
+              "p": 0.31683656002729493,
+              "partialEta": 0.01132242441987554
+            },
+            {
+              ".isNewGroup": true,
+              "F value": "",
+              "Mean Sq": 0.7585376162873401,
+              "Sum Sq": 148.67337279231864,
+              "case": "Residuals",
+              "correction": "None",
+              "eta": "",
+              "genEta": "",
+              "num Df": 196.0,
+              "omega": "",
+              "p": "",
+              "partialEta": ""
+            },
+            {
+              ".isNewGroup": 0.0,
+              "F value": "",
+              "Mean Sq": 0.9846653189372717,
+              "Sum Sq": 148.67337279231864,
+              "case": "Residuals",
+              "correction": "Greenhouse-Geisser",
+              "eta": "",
+              "genEta": "",
+              "num Df": 150.9887369170051,
+              "omega": "",
+              "p": "",
+              "partialEta": ""
+            },
+            {
+              ".isNewGroup": 0.0,
+              "F value": "",
+              "Mean Sq": 0.9721421570483748,
+              "Sum Sq": 148.67337279231864,
+              "case": "Residuals",
+              "correction": "Huynh-Feldt",
+              "eta": "",
+              "genEta": "",
+              "num Df": 152.93377796074788,
+              "omega": "",
+              "p": "",
+              "partialEta": ""
+            }
+          ]
+        }
+      }
+    },
+    "rm_anova_friedman": {
+      "analysis": "AnovaRepeatedMeasures",
+      "status": "complete",
+      "options": {
+        "barPlotCiInterval": 0.95,
+        "barPlotErrorBarType": "ci",
+        "barPlotErrorBars": false,
+        "barPlotHorizontalAxis": "",
+        "barPlotHorizontalZeroFix": true,
+        "barPlotSeparatePlots": "",
+        "betweenModelTerms": [],
+        "betweenSubjectFactors": [],
+        "conoverTest": false,
+        "contrastCi": false,
+        "contrastCiLevel": 0.95,
+        "contrastEffectSize": false,
+        "contrasts": [
+          {
+            "contrast": "none",
+            "variable": [
+              "RM Factor 1"
+            ]
+          }
+        ],
+        "covariates": [],
+        "customContrasts": [],
+        "descriptivePlotCiLevel": 0.95,
+        "descriptivePlotErrorBar": true,
+        "descriptivePlotErrorBarPooled": false,
+        "descriptivePlotErrorBarType": "ci",
+        "descriptivePlotHorizontalAxis": "",
+        "descriptivePlotSeparateLines": "",
+        "descriptivePlotSeparatePlot": "",
+        "descriptivePlotYAxisLabel": "",
+        "descriptives": true,
+        "effectSizeCi": false,
+        "effectSizeCiLevel": 0.95,
+        "effectSizeEstimates": true,
+        "effectSizeEtaSquared": true,
+        "effectSizeGeneralEtaSquared": true,
+        "effectSizeOmegaSquared": true,
+        "effectSizePartialEtaSquared": true,
+        "effectSizePartialOmegaSquared": false,
+        "friedmanBetweenFactor": "",
+        "friedmanWithinFactor": [],
+        "homogeneityTests": true,
+        "labelYAxisTwo": "",
+        "marginalMeanBootstrap": false,
+        "marginalMeanBootstrapSamples": 1000,
+        "marginalMeanCiCorrection": "none",
+        "marginalMeanComparedToZero": false,
+        "marginalMeanTerms": [
+          {
+            "variable": [
+              "RM Factor 1"
+            ]
+          }
+        ],
+        "normalizeErrorBarsBarplot": true,
+        "normalizeErrorBarsDescriptives": true,
+        "plotHeight": 320,
+        "plotHeightDescriptivesPlotLegend": 300,
+        "plotHeightDescriptivesPlotNoLegend": 300,
+        "plotHeightQQPlot": 300,
+        "plotWidth": 480,
+        "plotWidthDescriptivesPlotLegend": 430,
+        "plotWidthDescriptivesPlotNoLegend": 350,
+        "plotWidthQQPlot": 300,
+        "poolErrorTermFollowup": false,
+        "postHocCi": false,
+        "postHocCiLevel": 0.95,
+        "postHocConditionalTable": false,
+        "postHocCorrectionBonferroni": false,
+        "postHocCorrectionFdr": false,
+        "postHocCorrectionHolm": true,
+        "postHocCorrectionScheffe": false,
+        "postHocCorrectionTukey": false,
+        "postHocEffectSize": false,
+        "postHocLetterAlpha": 0.05,
+        "postHocLetterTable": false,
+        "postHocSignificanceFlag": false,
+        "postHocTerms": [
+          {
+            "variable": [
+              "RM Factor 1"
+            ]
+          }
+        ],
+        "qqPlot": false,
+        "qqPlotCi": false,
+        "qqPlotCiLevel": 0.95,
+        "rainCloudHorizontalAxis": "",
+        "rainCloudHorizontalDisplay": false,
+        "rainCloudSeparatePlots": "",
+        "rainCloudYAxisLabel": "",
+        "repeatedMeasuresCells": [
+          "contNormal",
+          "contcor1",
+          "contcor2"
+        ],
+        "repeatedMeasuresFactors": [
+          {
+            "levels": [
+              "T1",
+              "T2",
+              "T3"
+            ],
+            "name": "RM Factor 1"
+          }
+        ],
+        "restrictedAvailableCoefficients": false,
+        "restrictedBootstrap": false,
+        "restrictedBootstrapCiLevel": 0.95,
+        "restrictedBootstrapSamples": 1000,
+        "restrictedHeterogeneityCorrection": "none",
+        "restrictedInformedHypothesisTestForAllModels": false,
+        "restrictedInterceptInclusion": false,
+        "restrictedMarginalMeanForAllModels": false,
+        "restrictedMarginalMeanTerms": [],
+        "restrictedModelComparison": "complement",
+        "restrictedModelComparisonCoefficients": false,
+        "restrictedModelComparisonCoefficientsHighlight": true,
+        "restrictedModelComparisonMatrix": false,
+        "restrictedModelComparisonReference": "Model 1",
+        "restrictedModelComparisonWeights": true,
+        "restrictedModelSummaryForAllModels": false,
+        "restrictedModels": [
+          {
+            "informedHypothesisTest": false,
+            "marginalMean": false,
+            "name": [
+              "Model 1"
+            ],
+            "summary": false,
+            "syntax": ""
+          }
+        ],
+        "simpleEffectSizeCi": false,
+        "simpleEffectSizeCiLevel": 0.95,
+        "simpleEffectSizeEstimates": false,
+        "simpleEffectSizePartialEtaSquared": false,
+        "simpleEffectSizePartialOmegaSquared": true,
+        "simpleMainEffectErrorTermPooled": false,
+        "simpleMainEffectFactor": "",
+        "simpleMainEffectModeratorFactorOne": "",
+        "simpleMainEffectModeratorFactorTwo": "",
+        "sphericityCorrectionGreenhouseGeisser": true,
+        "sphericityCorrectionHuynhFeldt": true,
+        "sphericityCorrectionNone": true,
+        "sphericityTests": true,
+        "sumOfSquares": "type3",
+        "usePooledStandErrorCITwo": false,
+        "vovkSellke": false,
+        "withinModelTerms": [
+          {
+            "components": [
+              "RM Factor 1"
+            ]
+          }
+        ]
+      },
+      "tables": {
+        "rmAnovaContainer/collection/rmAnovaContainer_assumptionsContainer/collection/rmAnovaContainer_assumptionsContainer_rmAnovaLevenesTable": {
+          "title": "Test for Equality of Variances (Levene's)",
+          "rows": [
+            {
+              "F": null,
+              "case": null,
+              "df1": null,
+              "df2": null,
+              "p": null
+            },
+            {
+              "F": null,
+              "case": null,
+              "df1": null,
+              "df2": null,
+              "p": null
+            },
+            {
+              "F": null,
+              "case": null,
+              "df1": null,
+              "df2": null,
+              "p": null
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_assumptionsContainer/collection/rmAnovaContainer_assumptionsContainer_sphericityTable": {
+          "title": "Test of Sphericity",
+          "rows": [
+            {
+              ".isNewGroup": false,
+              "GG eps": 0.7676516071529448,
+              "HF eps": 0.7773600412658884,
+              "LB": 0.5,
+              "Test statistic": 0.6973257260428524,
+              "approxChi": 35.32925986084804,
+              "case": "RM Factor 1",
+              "dfSphericity": 2.0,
+              "p-value": 2.1298484214026345e-08
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_betweenTable": {
+          "title": "Between Subjects Effects",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "F value": "",
+              "Mean Sq": 1.6334232719496231,
+              "Pr(>F)": "",
+              "Sum Sq": 161.70890392301268,
+              "case": "Residuals",
+              "num Df": 99.0
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_descriptivesContainer/collection/rmAnovaContainer_descriptivesContainer_tableDescriptives": {
+          "title": "Descriptives",
+          "rows": [
+            {
+              "Mean": -0.18874858754,
+              "N": 100,
+              "RM Factor 1.": "T1",
+              "SD": 1.0584136091931624,
+              "SE": 0.10584136091931624,
+              "coefOfVariation": -5.607531282685022
+            },
+            {
+              "Mean": 0.05254867287000001,
+              "N": 100,
+              "RM Factor 1.": "T2",
+              "SD": 1.0118386438768359,
+              "SE": 0.10118386438768359,
+              "coefOfVariation": 19.255265425637297
+            },
+            {
+              "Mean": 0.06968807083999999,
+              "N": 100,
+              "RM Factor 1.": "T3",
+              "SD": 1.004149338013102,
+              "SE": 0.1004149338013102,
+              "coefOfVariation": 14.409199823002332
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_marginalMeansContainer/collection/rmAnovaContainer_marginalMeansContainer_RM Factor 1": {
+          "title": "Marginal Means - RM Factor 1",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "RM Factor 1": "T1",
+              "SE": 0.10584136091931624,
+              "lower.CL": -0.39876081005508346,
+              "lsmean": -0.18874858754000007,
+              "upper.CL": 0.02126363497508335
+            },
+            {
+              ".isNewGroup": false,
+              "RM Factor 1": "T2",
+              "SE": 0.10118386438768356,
+              "lower.CL": -0.1482220660750629,
+              "lsmean": 0.05254867287,
+              "upper.CL": 0.2533194118150629
+            },
+            {
+              ".isNewGroup": false,
+              "RM Factor 1": "T3",
+              "SE": 0.10041493380131021,
+              "lower.CL": -0.12955694300098783,
+              "lsmean": 0.06968807083999981,
+              "upper.CL": 0.2689330846809874
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_postHocStandardContainer/collection/rmAnovaContainer_postHocStandardContainer_RM Factor 11": {
+          "title": "Post Hoc Comparisons - RM Factor 1",
+          "rows": [
+            {
+              ".isNewGroup": true,
+              "SE": 0.13413219310349886,
+              "contrast_A": "T1",
+              "contrast_B": "T2",
+              "df": 99.0,
+              "estimate": -0.24129726041000008,
+              "holm": 0.22456478641895822,
+              "t.ratio": -1.7989511304255696
+            },
+            {
+              ".isNewGroup": false,
+              "SE": 0.14355011807120496,
+              "contrast_A": "T1",
+              "contrast_B": "T3",
+              "df": 99.0,
+              "estimate": -0.25843665837999985,
+              "holm": 0.22456478641895822,
+              "t.ratio": -1.8003235514707685
+            },
+            {
+              ".isNewGroup": true,
+              "SE": 0.08348892913733504,
+              "contrast_A": "T2",
+              "contrast_B": "T3",
+              "df": 99.0,
+              "estimate": -0.01713939796999981,
+              "holm": 0.837767488339008,
+              "t.ratio": -0.20528946947931712
+            }
+          ]
+        },
+        "rmAnovaContainer/collection/rmAnovaContainer_withinAnovaTable": {
+          "title": "Within Subjects Effects",
+          "rows": [
+            {
+              ".footnotes": {
+                "F value": [
+                  1
+                ],
+                "Mean Sq": [
+                  1
+                ],
+                "Pr(F)": [
+                  1
+                ],
+                "Sum Sq": [
+                  1
+                ],
+                "num Df": [
+                  1
+                ],
+                "p": [
+                  1
+                ]
+              },
+              ".isNewGroup": true,
+              "F value": 2.749875028242711,
+              "Mean Sq": 2.088460553979436,
+              "Sum Sq": 4.176921107958872,
+              "case": "RM Factor 1",
+              "correction": "None",
+              "eta": 0.013207162109695211,
+              "genEta": 0.01320716210969521,
+              "num Df": 2.0,
+              "omega": 0.008361155899899539,
+              "p": 0.06637884647722664,
+              "partialEta": 0.02702583199713443
+            },
+            {
+              ".isNewGroup": false,
+              "F value": 2.749875028242711,
+              "Mean Sq": 2.7205838358433048,
+              "Sum Sq": 4.176921107958872,
+              "case": "RM Factor 1",
+              "correction": "Greenhouse-Geisser",
+              "eta": 0.013207162109695211,
+              "genEta": 0.01320716210969521,
+              "num Df": 1.5353032143058896,
+              "omega": 0.008361155899899539,
+              "p": 0.08102344622296806,
+              "partialEta": 0.02702583199713443
+            },
+            {
+              ".isNewGroup": false,
+              "F value": 2.749875028242711,
+              "Mean Sq": 2.686606518362446,
+              "Sum Sq": 4.176921107958872,
+              "case": "RM Factor 1",
+              "correction": "Huynh-Feldt",
+              "eta": 0.013207162109695211,
+              "genEta": 0.01320716210969521,
+              "num Df": 1.5547200825317768,
+              "omega": 0.008361155899899539,
+              "p": 0.08036138598991577,
+              "partialEta": 0.02702583199713443
+            },
+            {
+              ".isNewGroup": true,
+              "F value": "",
+              "Mean Sq": 0.7594747152251689,
+              "Sum Sq": 150.37599361458342,
+              "case": "Residuals",
+              "correction": "None",
+              "eta": "",
+              "genEta": "",
+              "num Df": 198.0,
+              "omega": "",
+              "p": "",
+              "partialEta": ""
+            },
+            {
+              ".isNewGroup": 0.0,
+              "F value": "",
+              "Mean Sq": 0.9893481732447584,
+              "Sum Sq": 150.37599361458342,
+              "case": "Residuals",
+              "correction": "Greenhouse-Geisser",
+              "eta": "",
+              "genEta": "",
+              "num Df": 151.99501821628306,
+              "omega": "",
+              "p": "",
+              "partialEta": ""
+            },
+            {
+              ".isNewGroup": 0.0,
+              "F value": "",
+              "Mean Sq": 0.9769922235627209,
+              "Sum Sq": 150.37599361458342,
+              "case": "Residuals",
+              "correction": "Huynh-Feldt",
+              "eta": "",
+              "genEta": "",
+              "num Df": 153.91728817064592,
+              "omega": "",
+              "p": "",
+              "partialEta": ""
+            }
+          ]
+        }
+      }
+    },
+    "manova_factorial": {
+      "analysis": "Manova",
+      "status": "complete",
+      "options": {
+        "anovaTables": true,
+        "boxMTest": true,
+        "dependent": [
+          "contNormal",
+          "contGamma",
+          "contcor1"
+        ],
+        "fixedFactors": [
+          "facExperim",
+          "facGender"
+        ],
+        "includeIntercept": true,
+        "modelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ]
+          },
+          {
+            "components": [
+              "facGender"
+            ]
+          },
+          {
+            "components": [
+              "facExperim",
+              "facGender"
+            ]
+          }
+        ],
+        "plotHeight": 320,
+        "plotHeightDescriptivesPlotLegend": 300,
+        "plotHeightDescriptivesPlotNoLegend": 300,
+        "plotHeightQQPlot": 300,
+        "plotWidth": 480,
+        "plotWidthDescriptivesPlotLegend": 430,
+        "plotWidthDescriptivesPlotNoLegend": 350,
+        "plotWidthQQPlot": 300,
+        "randomFactors": [],
+        "shapiroTest": true,
+        "testHotellingLawley": true,
+        "testPillai": true,
+        "testRoy": true,
+        "testWilks": true,
+        "vovkSellke": true
+      },
+      "tables": {
+        "anovaContainer/collection/anovaContainer_ Response contGamma": {
+          "title": "ANOVA: contGamma",
+          "rows": [
+            {
+              "Df": 1.0,
+              "F value": 175.3939515669692,
+              "Mean Sq": 413.2929598926797,
+              "Pr(>F)": 2.1791352925934942e-23,
+              "Sum Sq": 413.2929598926797,
+              "cases": "(Intercept)                                  ",
+              "vovkSellke": 3.235287248838643e+20
+            },
+            {
+              "Df": 1.0,
+              "F value": 0.5572990346564568,
+              "Mean Sq": 1.313202453794742,
+              "Pr(>F)": 0.45717488333017353,
+              "Sum Sq": 1.313202453794742,
+              "cases": "facExperim                        ",
+              "vovkSellke": 1.0
+            },
+            {
+              "Df": 1.0,
+              "F value": 1.600503903752133,
+              "Mean Sq": 3.7713786010969783,
+              "Pr(>F)": 0.20889406508205172,
+              "Sum Sq": 3.7713786010969783,
+              "cases": "facGender                        ",
+              "vovkSellke": 1.1246247091602262
+            },
+            {
+              "Df": 1.0,
+              "F value": 0.5024882530712748,
+              "Mean Sq": 1.184047999191319,
+              "Pr(>F)": 0.48012674147411605,
+              "Sum Sq": 1.184047999191319,
+              "cases": "facExperim ✻ facGender",
+              "vovkSellke": 1.0
+            },
+            {
+              "Df": 96.0,
+              "F value": "",
+              "Mean Sq": 2.356369511036847,
+              "Pr(>F)": "",
+              "Sum Sq": 226.2114730595373,
+              "cases": "Residuals                                    ",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_ Response contNormal": {
+          "title": "ANOVA: contNormal",
+          "rows": [
+            {
+              "Df": 1.0,
+              "F value": 3.258652696808807,
+              "Mean Sq": 3.5626029298345063,
+              "Pr(>F)": 0.07418223438240504,
+              "Sum Sq": 3.5626029298345063,
+              "cases": "(Intercept)                                  ",
+              "vovkSellke": 1.9064558659834527
+            },
+            {
+              "Df": 1.0,
+              "F value": 0.12269330203898494,
+              "Mean Sq": 0.1341374972985665,
+              "Pr(>F)": 0.7268989217195556,
+              "Sum Sq": 0.1341374972985665,
+              "cases": "facExperim                        ",
+              "vovkSellke": 1.0
+            },
+            {
+              "Df": 1.0,
+              "F value": 4.8245310429588555,
+              "Mean Sq": 5.274538291716333,
+              "Pr(>F)": 0.03046492728970121,
+              "Sum Sq": 5.274538291716333,
+              "cases": "facGender                        ",
+              "vovkSellke": 3.4588619830349647
+            },
+            {
+              "Df": 1.0,
+              "F value": 0.494513586785684,
+              "Mean Sq": 0.5406392509551363,
+              "Pr(>F)": 0.4836227372002341,
+              "Sum Sq": 0.5406392509551363,
+              "cases": "facExperim ✻ facGender",
+              "vovkSellke": 1.0
+            },
+            {
+              "Df": 96.0,
+              "F value": "",
+              "Mean Sq": 1.0932748167128572,
+              "Pr(>F)": "",
+              "Sum Sq": 104.9543824044343,
+              "cases": "Residuals                                    ",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "anovaContainer/collection/anovaContainer_ Response contcor1": {
+          "title": "ANOVA: contcor1",
+          "rows": [
+            {
+              "Df": 1.0,
+              "F value": 0.2651216466622417,
+              "Mean Sq": 0.2761363020398274,
+              "Pr(>F)": 0.6078066722389875,
+              "Sum Sq": 0.2761363020398274,
+              "cases": "(Intercept)                                  ",
+              "vovkSellke": 1.0
+            },
+            {
+              "Df": 1.0,
+              "F value": 0.7615448405134564,
+              "Mean Sq": 0.7931837280899223,
+              "Pr(>F)": 0.3850229976612298,
+              "Sum Sq": 0.7931837280899223,
+              "cases": "facExperim                        ",
+              "vovkSellke": 1.0
+            },
+            {
+              "Df": 1.0,
+              "F value": 0.053053685191528956,
+              "Mean Sq": 0.05525783587576216,
+              "Pr(>F)": 0.8183224732539012,
+              "Sum Sq": 0.05525783587576216,
+              "cases": "facGender                        ",
+              "vovkSellke": 1.0
+            },
+            {
+              "Df": 1.0,
+              "F value": 0.5003152540641156,
+              "Mean Sq": 0.5211011844965939,
+              "Pr(>F)": 0.4810752040966926,
+              "Sum Sq": 0.5211011844965939,
+              "cases": "facExperim ✻ facGender",
+              "vovkSellke": 1.0
+            },
+            {
+              "Df": 96.0,
+              "F value": "",
+              "Mean Sq": 1.0415456659848605,
+              "Pr(>F)": "",
+              "Sum Sq": 99.9883839345466,
+              "cases": "Residuals                                    ",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "assumptionsContainer/collection/assumptionsContainer_boxMTable": {
+          "title": "Box's M-test for Homogeneity of Covariance Matrices",
+          "rows": [
+            {
+              "ChiSq": 28.796084839958837,
+              "df": 18.0,
+              "p": 0.05092886593243641
+            }
+          ]
+        },
+        "assumptionsContainer/collection/assumptionsContainer_shapiroTable": {
+          "title": "Shapiro-Wilk Test for Multivariate Normality",
+          "rows": [
+            {
+              "W": 0.9420529030452249,
+              "p": 1.2464642457494035e-08
+            }
+          ]
+        },
+        "manovaContainer/collection/manovaContainer_Hotelling-Lawley": {
+          "title": "MANOVA: Hotelling-Lawley Test",
+          "rows": [
+            {
+              "appF": 59.73416706287745,
+              "cases": "(Intercept)",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 1.0591515329561396e-21,
+              "testStat": 1.90640958711311,
+              "vovkSellke": 7.191655795971875e+18
+            },
+            {
+              "appF": 0.47338059223415097,
+              "cases": "facExperim",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.7015603391277508,
+              "testStat": 0.015107891241515455,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": 2.352056303205956,
+              "cases": "facGender",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.07718665455042012,
+              "testStat": 0.07506562669806242,
+              "vovkSellke": 1.8606473682053297
+            },
+            {
+              "appF": 0.5274027135217719,
+              "cases": "facExperim ✻ facGender",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.6645392619438077,
+              "testStat": 0.016832001495375698,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": "",
+              "cases": "Residuals",
+              "df": 96.0,
+              "dfDen": "",
+              "dfNum": "",
+              "p": "",
+              "testStat": "",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "manovaContainer/collection/manovaContainer_Pillai": {
+          "title": "MANOVA: Pillai Test",
+          "rows": [
+            {
+              "appF": 59.73416706287743,
+              "cases": "(Intercept)",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 1.0591515329561396e-21,
+              "testStat": 0.6559328718037694,
+              "vovkSellke": 7.191655795971875e+18
+            },
+            {
+              "appF": 0.4733805922341509,
+              "cases": "facExperim",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.7015603391277508,
+              "testStat": 0.014883039893461897,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": 2.352056303205955,
+              "cases": "facGender",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.0771866545504202,
+              "testStat": 0.06982422731588736,
+              "vovkSellke": 1.8606473682053282
+            },
+            {
+              "appF": 0.5274027135217718,
+              "cases": "facExperim ✻ facGender",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.664539261943808,
+              "testStat": 0.016553375061585572,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": "",
+              "cases": "Residuals",
+              "df": 96.0,
+              "dfDen": "",
+              "dfNum": "",
+              "p": "",
+              "testStat": "",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "manovaContainer/collection/manovaContainer_Roy": {
+          "title": "MANOVA: Roy Test",
+          "rows": [
+            {
+              "appF": 59.73416706287745,
+              "cases": "(Intercept)",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 1.0591515329561396e-21,
+              "testStat": 1.90640958711311,
+              "vovkSellke": 7.191655795971875e+18
+            },
+            {
+              "appF": 0.47338059223415097,
+              "cases": "facExperim",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.7015603391277508,
+              "testStat": 0.015107891241515457,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": 2.3520563032059565,
+              "cases": "facGender",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.07718665455042005,
+              "testStat": 0.07506562669806244,
+              "vovkSellke": 1.8606473682053308
+            },
+            {
+              "appF": 0.5274027135217719,
+              "cases": "facExperim ✻ facGender",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.6645392619438077,
+              "testStat": 0.016832001495375698,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": "",
+              "cases": "Residuals",
+              "df": 96.0,
+              "dfDen": "",
+              "dfNum": "",
+              "p": "",
+              "testStat": "",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "manovaContainer/collection/manovaContainer_Wilks": {
+          "title": "MANOVA: Wilks Test",
+          "rows": [
+            {
+              "appF": 59.73416706287744,
+              "cases": "(Intercept)",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 1.0591515329561396e-21,
+              "testStat": 0.3440671281962306,
+              "vovkSellke": 7.191655795971875e+18
+            },
+            {
+              "appF": 0.473380592234151,
+              "cases": "facExperim",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.7015603391277508,
+              "testStat": 0.9851169601065382,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": 2.352056303205958,
+              "cases": "facGender",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.0771866545504199,
+              "testStat": 0.9301757726841126,
+              "vovkSellke": 1.8606473682053333
+            },
+            {
+              "appF": 0.5274027135217745,
+              "cases": "facExperim ✻ facGender",
+              "df": 1.0,
+              "dfDen": 94.0,
+              "dfNum": 3.0,
+              "p": 0.6645392619438064,
+              "testStat": 0.9834466249384144,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": "",
+              "cases": "Residuals",
+              "df": 96.0,
+              "dfDen": "",
+              "dfNum": "",
+              "p": "",
+              "testStat": "",
+              "vovkSellke": ""
+            }
+          ]
+        }
+      }
+    },
+    "manova_assumptions": {
+      "analysis": "Manova",
+      "status": "complete",
+      "options": {
+        "anovaTables": false,
+        "boxMTest": true,
+        "dependent": [
+          "contNormal",
+          "contGamma",
+          "contcor1"
+        ],
+        "fixedFactors": [
+          "facExperim"
+        ],
+        "includeIntercept": false,
+        "modelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ]
+          }
+        ],
+        "plotHeight": 320,
+        "plotHeightDescriptivesPlotLegend": 300,
+        "plotHeightDescriptivesPlotNoLegend": 300,
+        "plotHeightQQPlot": 300,
+        "plotWidth": 480,
+        "plotWidthDescriptivesPlotLegend": 430,
+        "plotWidthDescriptivesPlotNoLegend": 350,
+        "plotWidthQQPlot": 300,
+        "randomFactors": [],
+        "shapiroTest": true,
+        "testHotellingLawley": true,
+        "testPillai": true,
+        "testRoy": true,
+        "testWilks": true,
+        "vovkSellke": true
+      },
+      "tables": {
+        "assumptionsContainer/collection/assumptionsContainer_boxMTable": {
+          "title": "Box's M-test for Homogeneity of Covariance Matrices",
+          "rows": [
+            {
+              "ChiSq": 12.231196424470921,
+              "df": 6.0,
+              "p": 0.05700542538637979
+            }
+          ]
+        },
+        "assumptionsContainer/collection/assumptionsContainer_shapiroTable": {
+          "title": "Shapiro-Wilk Test for Multivariate Normality",
+          "rows": [
+            {
+              "W": 0.9420529030452249,
+              "p": 1.2464642457494035e-08
+            }
+          ]
+        },
+        "manovaContainer/collection/manovaContainer_Hotelling-Lawley": {
+          "title": "MANOVA: Hotelling-Lawley Test",
+          "rows": [
+            {
+              "appF": 0.4665095154363088,
+              "cases": "facExperim",
+              "df": 1.0,
+              "dfDen": 96.0,
+              "dfNum": 3.0,
+              "p": 0.706326795733307,
+              "testStat": 0.01457842235738465,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": "",
+              "cases": "Residuals",
+              "df": 98.0,
+              "dfDen": "",
+              "dfNum": "",
+              "p": "",
+              "testStat": "",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "manovaContainer/collection/manovaContainer_Pillai": {
+          "title": "MANOVA: Pillai Test",
+          "rows": [
+            {
+              "appF": 0.4665095154363088,
+              "cases": "facExperim",
+              "df": 1.0,
+              "dfDen": 96.0,
+              "dfNum": 3.0,
+              "p": 0.706326795733307,
+              "testStat": 0.01436894579672956,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": "",
+              "cases": "Residuals",
+              "df": 98.0,
+              "dfDen": "",
+              "dfNum": "",
+              "p": "",
+              "testStat": "",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "manovaContainer/collection/manovaContainer_Roy": {
+          "title": "MANOVA: Roy Test",
+          "rows": [
+            {
+              "appF": 0.46650951543630886,
+              "cases": "facExperim",
+              "df": 1.0,
+              "dfDen": 96.0,
+              "dfNum": 3.0,
+              "p": 0.706326795733307,
+              "testStat": 0.014578422357384652,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": "",
+              "cases": "Residuals",
+              "df": 98.0,
+              "dfDen": "",
+              "dfNum": "",
+              "p": "",
+              "testStat": "",
+              "vovkSellke": ""
+            }
+          ]
+        },
+        "manovaContainer/collection/manovaContainer_Wilks": {
+          "title": "MANOVA: Wilks Test",
+          "rows": [
+            {
+              "appF": 0.46650951543630725,
+              "cases": "facExperim",
+              "df": 1.0,
+              "dfDen": 96.0,
+              "dfNum": 3.0,
+              "p": 0.7063267957333075,
+              "testStat": 0.9856310542032705,
+              "vovkSellke": 1.0
+            },
+            {
+              "appF": "",
+              "cases": "Residuals",
+              "df": 98.0,
+              "dfDen": "",
+              "dfNum": "",
+              "p": "",
+              "testStat": "",
+              "vovkSellke": ""
+            }
+          ]
+        }
+      }
+    },
+    "bayes_anova_factorial": {
+      "analysis": "AnovaBayesian",
+      "status": "complete",
+      "options": {
+        "barPlotCiInterval": 0.95,
+        "barPlotErrorBarType": "ci",
+        "barPlotErrorBars": false,
+        "barPlotHorizontalAxis": "",
+        "barPlotHorizontalZeroFix": true,
+        "barPlotSeparatePlots": "",
+        "bayesFactorOrder": "bestModelTop",
+        "bayesFactorType": "BF10",
+        "bernoulliParameter": 0.5,
+        "betaBinomialParameterA": 1.0,
+        "betaBinomialParameterB": 1.0,
+        "castilloParameterU": 1.0,
+        "cauchyPriorScaleCovariates": 0.354,
+        "cauchyPriorScaleFixedEffects": 0.5,
+        "cauchyPriorScaleRandomEffects": 1.0,
+        "credibleInterval": 0.95,
+        "criTable": false,
+        "customPriorSpecification": [
+          {
+            "components": [
+              "facExperim"
+            ],
+            "inclusionProbability": 0.5,
+            "scaleFixedEffects": 0.5
+          },
+          {
+            "components": [
+              "facGender"
+            ],
+            "inclusionProbability": 0.5,
+            "scaleFixedEffects": 0.5
+          },
+          {
+            "components": [
+              "facExperim",
+              "facGender"
+            ],
+            "inclusionProbability": 0.5,
+            "scaleFixedEffects": 0.5
+          }
+        ],
+        "dependent": "contNormal",
+        "descriptivePlotCi": true,
+        "descriptivePlotCiLevel": 0.95,
+        "descriptivePlotHorizontalAxis": "",
+        "descriptivePlotSeparateLines": "",
+        "descriptivePlotSeparatePlot": "",
+        "descriptives": true,
+        "effects": true,
+        "effectsType": "matchedModels",
+        "enforcePrincipleOfMarginalityFixedEffects": true,
+        "enforcePrincipleOfMarginalityRandomSlopes": false,
+        "fixedFactors": [
+          "facExperim",
+          "facGender"
+        ],
+        "groupPosterior": "grouped",
+        "hideNuisanceParameters": true,
+        "integrationMethod": "automatic",
+        "legacyResults": false,
+        "modelAveragedPosteriorPlot": false,
+        "modelPrior": "uniform",
+        "modelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ],
+            "isNuisance": false
+          },
+          {
+            "components": [
+              "facGender"
+            ],
+            "isNuisance": false
+          },
+          {
+            "components": [
+              "facExperim",
+              "facGender"
+            ],
+            "isNuisance": false
+          }
+        ],
+        "modelsShown": "limited",
+        "numModelsShown": 10,
+        "plotHeight": 320,
+        "plotWidth": 480,
+        "postHocNullControl": true,
+        "postHocTerms": [],
+        "posteriorEstimates": false,
+        "priorSpecificationMode": "acrossParameters",
+        "qqPlot": false,
+        "rainCloudHorizontalAxis": "",
+        "rainCloudHorizontalDisplay": false,
+        "rainCloudSeparatePlots": "",
+        "rainCloudYAxisLabel": "",
+        "randomFactors": [],
+        "rsqPlot": false,
+        "samplesMCMC": 1000,
+        "samplesNumericAccuracy": 10000,
+        "samplingMethodMCMC": "auto",
+        "samplingMethodNumericAccuracy": "auto",
+        "seed": 42,
+        "setSeed": true,
+        "singleModelCriTable": false,
+        "singleModelEstimates": false,
+        "singleModelGroupPosterior": "grouped",
+        "singleModelPosteriorPlot": false,
+        "singleModelQqPlot": false,
+        "singleModelRsqPlot": false,
+        "singleModelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ]
+          },
+          {
+            "components": [
+              "facGender"
+            ]
+          },
+          {
+            "components": [
+              "facExperim",
+              "facGender"
+            ]
+          }
+        ],
+        "wilsonParameterLambda": 1.0
+      },
+      "tables": {
+        "descriptivesContainer/collection/descriptivesContainer_tableDescriptives": {
+          "title": "Descriptives - contNormal",
+          "rows": [
+            {
+              "Lower": -0.8759885545012414,
+              "Mean": -0.48337836455172417,
+              "N": 29,
+              "SD": 1.0321534887764376,
+              "SE": 0.1916660911489645,
+              "Upper": -0.09076817460220699,
+              "coefOfVariation": -2.135291035902356,
+              "facExperim.": "control",
+              "facGender.": "f"
+            },
+            {
+              "Lower": -0.5292167707734796,
+              "Mean": 0.13091923233333333,
+              "N": 21,
+              "SD": 1.4502282900343695,
+              "SE": 0.316465757811851,
+              "Upper": 0.7910552354401463,
+              "coefOfVariation": 11.077274623349032,
+              "facExperim.": "control",
+              "facGender.": "m"
+            },
+            {
+              "Lower": -0.6901769382920963,
+              "Mean": -0.3356047109523809,
+              "N": 21,
+              "SD": 0.7789465693864777,
+              "SE": 0.1699800769780812,
+              "Upper": 0.018967516387334404,
+              "coefOfVariation": -2.3210239426496093,
+              "facExperim.": "experimental",
+              "facGender.": "f"
+            },
+            {
+              "Lower": -0.34809931988152126,
+              "Mean": -0.019258314862068974,
+              "N": 29,
+              "SD": 0.8645073390153742,
+              "SE": 0.16053498267500316,
+              "Upper": 0.3095826901573833,
+              "coefOfVariation": -44.89008229469241,
+              "facExperim.": "experimental",
+              "facGender.": "m"
+            }
+          ]
+        },
+        "tableEffects": {
+          "title": "Analysis of Effects - contNormal",
+          "rows": [
+            {
+              "BFInclusion": 0.21693733110582897,
+              "Effects": "facExperim",
+              "P(excl)": 0.4,
+              "P(excl|data)": 0.7898777781764741,
+              "P(incl)": 0.4,
+              "P(incl|data)": 0.1713539770974063
+            },
+            {
+              "BFInclusion": 1.8965169795266152,
+              "Effects": "facGender",
+              "P(excl)": 0.4,
+              "P(excl|data)": 0.3318578009616836,
+              "P(incl)": 0.4,
+              "P(incl|data)": 0.6293739543121969
+            },
+            {
+              "BFInclusion": 0.34922726916657515,
+              "Effects": "facExperim ✻ facGender",
+              "P(excl)": 0.2,
+              "P(excl|data)": 0.11101150496820973,
+              "P(incl)": 0.2,
+              "P(incl|data)": 0.038768244726119575
+            }
+          ]
+        },
+        "tableModelComparison": {
+          "title": "Model Comparison",
+          "rows": [
+            {
+              "BF10": 1.0,
+              "BFM": 4.305000294416025,
+              "Models": "facGender",
+              "P(M)": 0.2,
+              "P(M|data)": 0.5183624493439871,
+              "error %": ""
+            },
+            {
+              "BF10": 0.5237943627593066,
+              "BFM": 1.4908499221944662,
+              "Models": "Null model",
+              "P(M)": 0.2,
+              "P(M|data)": 0.271515328832487,
+              "error %": 0.009917107597307646
+            },
+            {
+              "BF10": 0.21415807628176028,
+              "BFM": 0.4994958004006113,
+              "Models": "facExperim + facGender",
+              "P(M)": 0.2,
+              "P(M|data)": 0.11101150496820973,
+              "error %": 0.9444266596752336
+            },
+            {
+              "BF10": 0.11640980592935095,
+              "BFM": 0.25687006314280586,
+              "Models": "facExperim",
+              "P(M)": 0.2,
+              "P(M|data)": 0.06034247212919655,
+              "error %": 0.02691122949748117
+            },
+            {
+              "BF10": 0.07478984014984626,
+              "BFM": 0.16132735737625922,
+              "Models": "facExperim + facGender + facExperim ✻ facGender",
+              "P(M)": 0.2,
+              "P(M|data)": 0.038768244726119575,
+              "error %": 1.2974813350758214
+            }
+          ]
+        }
+      }
+    },
+    "bayes_rm_anova": {
+      "analysis": "AnovaRepeatedMeasuresBayesian",
+      "status": "complete",
+      "options": {
+        "barPlotCiInterval": 0.95,
+        "barPlotErrorBarType": "ci",
+        "barPlotErrorBars": false,
+        "barPlotHorizontalAxis": "",
+        "barPlotHorizontalZeroFix": true,
+        "barPlotSeparatePlots": "",
+        "bayesFactorOrder": "bestModelTop",
+        "bayesFactorType": "BF10",
+        "bernoulliParameter": 0.5,
+        "betaBinomialParameterA": 1.0,
+        "betaBinomialParameterB": 1.0,
+        "betweenSubjectFactors": [],
+        "castilloParameterU": 1.0,
+        "cauchyPriorScaleCovariates": 0.354,
+        "cauchyPriorScaleFixedEffects": 0.5,
+        "cauchyPriorScaleRandomEffects": 1.0,
+        "covariates": [],
+        "credibleInterval": 0.95,
+        "criTable": false,
+        "customPriorSpecification": [
+          {
+            "components": [
+              "RM Factor 1"
+            ],
+            "inclusionProbability": 0.5,
+            "scaleFixedEffects": 0.5
+          }
+        ],
+        "descriptivePlotCi": true,
+        "descriptivePlotCiLevel": 0.95,
+        "descriptivePlotHorizontalAxis": "",
+        "descriptivePlotSeparateLines": "",
+        "descriptivePlotSeparatePlot": "",
+        "descriptivePlotYAxisLabel": "",
+        "descriptives": true,
+        "effects": true,
+        "effectsType": "matchedModels",
+        "enforcePrincipleOfMarginalityFixedEffects": true,
+        "enforcePrincipleOfMarginalityRandomSlopes": false,
+        "groupPosterior": "grouped",
+        "hideNuisanceParameters": true,
+        "integrationMethod": "automatic",
+        "labelYAxisTwo": "",
+        "legacyResults": false,
+        "modelAveragedPosteriorPlot": false,
+        "modelPrior": "uniform",
+        "modelTerms": [
+          {
+            "components": [
+              "RM Factor 1"
+            ],
+            "isNuisance": false
+          }
+        ],
+        "modelsShown": "limited",
+        "numModelsShown": 10,
+        "plotHeight": 320,
+        "plotWidth": 480,
+        "postHocNullControl": true,
+        "postHocTerms": [],
+        "posteriorEstimates": false,
+        "priorSpecificationMode": "acrossParameters",
+        "qqPlot": false,
+        "rainCloudHorizontalAxis": "",
+        "rainCloudHorizontalDisplay": false,
+        "rainCloudSeparatePlots": "",
+        "rainCloudYAxisLabel": "",
+        "repeatedMeasuresCells": [
+          "contcor1",
+          "contcor2"
+        ],
+        "repeatedMeasuresFactors": [
+          {
+            "levels": [
+              "T1",
+              "T2"
+            ],
+            "name": "RM Factor 1"
+          }
+        ],
+        "rsqPlot": false,
+        "samplesMCMC": 1000,
+        "samplesNumericAccuracy": 2000,
+        "samplingMethodMCMC": "auto",
+        "samplingMethodNumericAccuracy": "manual",
+        "seed": 42,
+        "setSeed": true,
+        "singleModelCriTable": false,
+        "singleModelEstimates": false,
+        "singleModelGroupPosterior": "grouped",
+        "singleModelPosteriorPlot": false,
+        "singleModelQqPlot": false,
+        "singleModelRsqPlot": false,
+        "singleModelTerms": [
+          {
+            "components": [
+              "RM Factor 1"
+            ]
+          }
+        ],
+        "wilsonParameterLambda": 1.0
+      },
+      "tables": {
+        "descriptivesContainer/collection/descriptivesContainer_tableDescriptives": {
+          "title": "Descriptives",
+          "rows": [
+            {
+              "Lower": -0.14822206607506297,
+              "Mean": 0.05254867287000001,
+              "N": 100,
+              "RM Factor 1.": "T1",
+              "SD": 1.0118386438768359,
+              "SE": 0.10118386438768359,
+              "Upper": 0.253319411815063,
+              "coefOfVariation": 19.255265425637297
+            },
+            {
+              "Lower": -0.12955694300098763,
+              "Mean": 0.06968807083999999,
+              "N": 100,
+              "RM Factor 1.": "T2",
+              "SD": 1.004149338013102,
+              "SE": 0.1004149338013102,
+              "Upper": 0.2689330846809876,
+              "coefOfVariation": 14.409199823002332
+            }
+          ]
+        },
+        "tableEffects": {
+          "title": "Analysis of Effects",
+          "rows": [
+            {
+              "BFInclusion": 0.14921290327668116,
+              "Effects": "RM Factor 1",
+              "P(excl)": 0.5,
+              "P(excl|data)": 0.8701607832184625,
+              "P(incl)": 0.5,
+              "P(incl|data)": 0.12983921678153756
+            }
+          ]
+        },
+        "tableModelComparison": {
+          "title": "Model Comparison",
+          "rows": [
+            {
+              "BF10": 1.0,
+              "BFM": 6.7018332733981385,
+              "Models": "Null model (incl. subject and random slopes)",
+              "P(M)": 0.5,
+              "P(M|data)": 0.8701607832184625,
+              "error %": ""
+            },
+            {
+              "BF10": 0.14921290327668119,
+              "BFM": 0.14921290327668119,
+              "Models": "RM Factor 1",
+              "P(M)": 0.5,
+              "P(M|data)": 0.12983921678153756,
+              "error %": 1.4034900515727846
+            }
+          ]
+        }
+      }
+    },
+    "bayes_ancova": {
+      "analysis": "AncovaBayesian",
+      "status": "complete",
+      "options": {
+        "barPlotCiInterval": 0.95,
+        "barPlotErrorBarType": "ci",
+        "barPlotErrorBars": false,
+        "barPlotHorizontalAxis": "",
+        "barPlotHorizontalZeroFix": true,
+        "barPlotSeparatePlots": "",
+        "bayesFactorOrder": "bestModelTop",
+        "bayesFactorType": "BF10",
+        "bernoulliParameter": 0.5,
+        "betaBinomialParameterA": 1.0,
+        "betaBinomialParameterB": 1.0,
+        "castilloParameterU": 1.0,
+        "cauchyPriorScaleCovariates": 0.354,
+        "cauchyPriorScaleFixedEffects": 0.5,
+        "cauchyPriorScaleRandomEffects": 1.0,
+        "covariates": [
+          "contcor1"
+        ],
+        "credibleInterval": 0.95,
+        "criTable": false,
+        "customPriorSpecification": [
+          {
+            "components": [
+              "facExperim"
+            ],
+            "inclusionProbability": 0.5,
+            "scaleFixedEffects": 0.5
+          },
+          {
+            "components": [
+              "contcor1"
+            ],
+            "inclusionProbability": 0.5,
+            "scaleFixedEffects": 0.5
+          }
+        ],
+        "dependent": "contNormal",
+        "descriptivePlotCi": true,
+        "descriptivePlotCiLevel": 0.95,
+        "descriptivePlotHorizontalAxis": "",
+        "descriptivePlotSeparateLines": "",
+        "descriptivePlotSeparatePlot": "",
+        "descriptives": true,
+        "effects": true,
+        "effectsType": "matchedModels",
+        "enforcePrincipleOfMarginalityFixedEffects": true,
+        "enforcePrincipleOfMarginalityRandomSlopes": false,
+        "fixedFactors": [
+          "facExperim"
+        ],
+        "groupPosterior": "grouped",
+        "hideNuisanceParameters": true,
+        "integrationMethod": "automatic",
+        "legacyResults": false,
+        "modelAveragedPosteriorPlot": false,
+        "modelPrior": "uniform",
+        "modelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ],
+            "isNuisance": false
+          },
+          {
+            "components": [
+              "contcor1"
+            ],
+            "isNuisance": false
+          }
+        ],
+        "modelsShown": "limited",
+        "numModelsShown": 10,
+        "plotHeight": 320,
+        "plotWidth": 480,
+        "postHocNullControl": true,
+        "postHocTerms": [],
+        "posteriorEstimates": false,
+        "priorSpecificationMode": "acrossParameters",
+        "qqPlot": false,
+        "rainCloudHorizontalAxis": "",
+        "rainCloudHorizontalDisplay": false,
+        "rainCloudSeparatePlots": "",
+        "rainCloudYAxisLabel": "",
+        "randomFactors": [],
+        "rsqPlot": false,
+        "samplesMCMC": 1000,
+        "samplesNumericAccuracy": 2000,
+        "samplingMethodMCMC": "auto",
+        "samplingMethodNumericAccuracy": "manual",
+        "seed": 42,
+        "setSeed": true,
+        "singleModelCriTable": false,
+        "singleModelEstimates": false,
+        "singleModelGroupPosterior": "grouped",
+        "singleModelPosteriorPlot": false,
+        "singleModelQqPlot": false,
+        "singleModelRsqPlot": false,
+        "singleModelTerms": [
+          {
+            "components": [
+              "facExperim"
+            ]
+          },
+          {
+            "components": [
+              "contcor1"
+            ]
+          }
+        ],
+        "wilsonParameterLambda": 1.0
+      },
+      "tables": {
+        "descriptivesContainer/collection/descriptivesContainer_tableDescriptives": {
+          "title": "Descriptives - contNormal",
+          "rows": [
+            {
+              "Lower": -0.5804489966860913,
+              "Mean": -0.22537337386,
+              "N": 50,
+              "SD": 1.2494002518315206,
+              "SE": 0.17669187809724968,
+              "Upper": 0.12970224896609123,
+              "coefOfVariation": -5.5436905896773645,
+              "facExperim.": "control"
+            },
+            {
+              "Lower": -0.3898323906174343,
+              "Mean": -0.15212380122,
+              "N": 50,
+              "SD": 0.8364223065832124,
+              "SE": 0.11828797698413658,
+              "Upper": 0.08558478817743431,
+              "coefOfVariation": -5.49830006793997,
+              "facExperim.": "experimental"
+            }
+          ]
+        },
+        "tableEffects": {
+          "title": "Analysis of Effects - contNormal",
+          "rows": [
+            {
+              "BFInclusion": 0.22808275507036394,
+              "Effects": "facExperim",
+              "P(excl)": 0.5,
+              "P(excl|data)": 0.8142773733051112,
+              "P(incl)": 0.5,
+              "P(incl|data)": 0.18572262669488898
+            },
+            {
+              "BFInclusion": 0.6750276425855399,
+              "Effects": "contcor1",
+              "P(excl)": 0.5,
+              "P(excl|data)": 0.5970050729768374,
+              "P(incl)": 0.5,
+              "P(incl|data)": 0.40299492702316275
+            }
+          ]
+        },
+        "tableModelComparison": {
+          "title": "Model Comparison",
+          "rows": [
+            {
+              "BF10": 1.0,
+              "BFM": 2.8645323363711985,
+              "Models": "Null model",
+              "P(M)": 0.25,
+              "P(M|data)": 0.4884502586174992,
+              "error %": ""
+            },
+            {
+              "BF10": 0.6670630405843722,
+              "BFM": 1.449897148577705,
+              "Models": "contcor1",
+              "P(M)": 0.25,
+              "P(M|data)": 0.32582711468761194,
+              "error %": 0.0026136481231189427
+            },
+            {
+              "BF10": 0.22224333480053782,
+              "BFM": 0.36532189339714344,
+              "Models": "facExperim",
+              "P(M)": 0.25,
+              "P(M|data)": 0.10855481435933818,
+              "error %": 0.025017299014272572
+            },
+            {
+              "BF10": 0.15798499637192379,
+              "BFM": 0.2508619011139535,
+              "Models": "facExperim + contcor1",
+              "P(M)": 0.25,
+              "P(M|data)": 0.0771678123355508,
+              "error %": 2.231473906410814
+            }
+          ]
+        }
+      }
+    }
+  }
+}

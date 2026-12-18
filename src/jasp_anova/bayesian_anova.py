@@ -1,0 +1,1820 @@
+"""Bayesian ANOVA and Bayesian ANCOVA powered by `jasp-sdk` + `jasp-graphs` + pure-Rust `jaspbayes_rs`."""
+
+from __future__ import annotations
+
+import math
+from typing import Any, Literal
+
+import altair as alt
+import numpy as np
+import polars as pl
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from scipy import stats
+
+import jasp
+import jasp_graphs as jg
+
+from ._common import (
+    INTERACTION_SEP,
+    TermSpec,
+    build_design_matrix,
+    build_display_map,
+    clean_slug,
+    coerce_components,
+    coerce_model_terms,
+    coerce_single_str,
+    coerce_str_list,
+    coerce_term_list,
+    compute_grouped_descriptives,
+    default_model_terms,
+    emit_anova_common_plots,
+    factor_level_orders,
+    logsumexp,
+    normalize_ci_level,
+    qq_plot_with_cri,
+    safe_exp,
+    sanitize_row,
+    term_display_str,
+    term_key,
+    term_key_canon,
+)
+
+
+def _import_jaspbayes() -> Any:
+    try:
+        import jaspbayes_rs as jb  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise RuntimeError(
+            "jaspbayes_rs is required for Bayesian ANOVA / ANCOVA."
+        ) from exc
+    return jb
+
+
+class CustomPriorItem(BaseModel):
+    components: list[str]
+    inclusionProbability: float = 0.5
+    scaleFixedEffects: float = 0.5
+
+
+class _BayesianAnovaBaseOptions(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    dependent: str = ""
+    fixedFactors: list[str] = Field(default_factory=list)
+    randomFactors: list[str] = Field(default_factory=list)
+    modelTerms: list[TermSpec] = Field(default_factory=list)
+    components: list[Any] = Field(default_factory=list)
+    components2: list[Any] = Field(default_factory=list)
+    singleModelTerms: list[list[str]] = Field(default_factory=list)
+
+    # DefaultOptions & BayesFactorOrder
+    bayesFactorOrder: Literal["bestModelTop", "nullModelTop"] = "bestModelTop"
+    bayesFactorType: jg.BFType = "BF10"
+    modelsShown: Literal["limited", "unlimited"] = "limited"
+    numModelsShown: int = Field(default=10, ge=1)
+    effects: bool = False
+    effectsType: Literal["allModels", "matchedModels"] = "allModels"
+    posteriorEstimates: bool = False
+    credibleInterval: float = Field(default=0.95, gt=0.0, lt=1.0)
+    criTable: bool = False
+    descriptives: bool = False
+
+    # Model-averaged plots
+    modelAveragedPosteriorPlot: bool = False
+    groupPosterior: Literal["grouped", "individual"] = "grouped"
+    qqPlot: bool = False
+    rsqPlot: bool = False
+
+    # Single model inference
+    singleModelEstimates: bool = False
+    singleModelCriTable: bool = False
+    singleModelPosteriorPlot: bool = False
+    singleModelGroupPosterior: Literal["grouped", "individual"] = "grouped"
+    singleModelQqPlot: bool = False
+    singleModelRsqPlot: bool = False
+
+    # Post Hoc
+    postHocAvailableTerms: list[Any] = Field(default_factory=list)
+    postHocTerms: list[list[str]] = Field(default_factory=list)
+    postHocNullControl: bool = True
+
+    # Descriptives / Bar / Raincloud plots
+    descriptivePlotAvailableFactors: list[Any] = Field(default_factory=list)
+    descriptivePlotHorizontalAxis: str = ""
+    descriptivePlotSeparateLines: str = ""
+    descriptivePlotSeparatePlot: str = ""
+    descriptivePlotCi: bool = True
+    descriptivePlotCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
+
+    barPlotVariables: list[Any] = Field(default_factory=list)
+    barPlotHorizontalAxis: str = ""
+    barPlotSeparatePlots: str = ""
+    barPlotErrorBars: bool = False
+    barPlotErrorBarType: Literal["ci", "se"] = "ci"
+    barPlotCiInterval: float = Field(default=0.95, gt=0.0, lt=1.0)
+    barPlotHorizontalZeroFix: bool = True
+
+    rainCloudAvailableFactors: list[Any] = Field(default_factory=list)
+    rainCloudHorizontalAxis: str = ""
+    rainCloudSeparatePlots: str = ""
+    rainCloudHorizontalDisplay: bool = False
+    rainCloudYAxisLabel: str = ""
+
+    # Priors & Additional options
+    priorSpecificationMode: Literal["acrossParameters", "perTerm"] = "acrossParameters"
+    cauchyPriorScaleFixedEffects: float = Field(default=0.5, gt=0.0)
+    cauchyPriorScaleRandomEffects: float = Field(default=1.0, gt=0.0)
+    cauchyPriorScaleCovariates: float = Field(default=0.354, gt=0.0)
+    customPriorSpecification: list[CustomPriorItem] = Field(default_factory=list)
+
+    modelPrior: Literal["uniform", "betaBinomial", "Wilson", "Castillo", "Bernoulli", "custom"] = "uniform"
+    betaBinomialParameterA: float = Field(default=1.0, gt=0.0)
+    betaBinomialParameterB: float = Field(default=1.0, gt=0.0)
+    wilsonParameterLambda: float = Field(default=1.0, gt=0.0)
+    castilloParameterU: float = Field(default=1.0, gt=0.0)
+    bernoulliParameter: float = Field(default=0.5, gt=0.0, lt=1.0)
+    inclusionProbability: float = 0.5
+    scaleFixedEffects: float = 0.5
+    isNuisanceValue: bool = False
+
+    integrationMethod: Literal["automatic", "laplace"] = "automatic"
+    samplingMethodNumericAccuracy: Literal["auto", "manual"] = "auto"
+    samplesNumericAccuracy: int = Field(default=10000, ge=100)
+    samplingMethodMCMC: Literal["auto", "manual"] = "auto"
+    samplesMCMC: int = Field(default=1000, ge=100)
+
+    legacyResults: bool = False
+    hideNuisanceParameters: bool = True
+    enforcePrincipleOfMarginalityFixedEffects: bool = True
+    enforcePrincipleOfMarginalityRandomSlopes: bool = False
+    setSeed: bool = False
+    seed: int = 1
+
+    # Invisible plot sizes
+    plotWidth: int = 480
+    plotHeight: int = 320
+
+    @model_validator(mode="before")
+    @classmethod
+    def _coerce_qml(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        for sk in (
+            "dependent",
+            "descriptivePlotHorizontalAxis",
+            "descriptivePlotSeparateLines",
+            "descriptivePlotSeparatePlot",
+            "barPlotHorizontalAxis",
+            "barPlotSeparatePlots",
+            "rainCloudHorizontalAxis",
+            "rainCloudSeparatePlots",
+        ):
+            if sk in out:
+                out[sk] = coerce_single_str(out[sk])
+
+        for lk in ("fixedFactors", "randomFactors", "covariates"):
+            if lk in out:
+                out[lk] = coerce_str_list(out[lk])
+
+        if "modelTerms" in out:
+            out["modelTerms"] = coerce_model_terms(out["modelTerms"])
+        if "singleModelTerms" in out:
+            out["singleModelTerms"] = coerce_term_list(out["singleModelTerms"])
+        if "postHocTerms" in out:
+            out["postHocTerms"] = coerce_term_list(out["postHocTerms"])
+
+        if "customPriorSpecification" in out:
+            raw_cp = out["customPriorSpecification"] or []
+            if isinstance(raw_cp, dict) and "value" in raw_cp:
+                raw_cp = raw_cp["value"] or []
+            parsed_cp: list[dict[str, Any]] = []
+            for item in raw_cp:
+                if isinstance(item, dict):
+                    comps = coerce_components(item.get("components"))
+                    if comps:
+                        parsed_cp.append(
+                            {
+                                "components": comps,
+                                "inclusionProbability": float(
+                                    item.get("inclusionProbability", 0.5)
+                                ),
+                                "scaleFixedEffects": float(
+                                    item.get("scaleFixedEffects", 0.5)
+                                ),
+                            }
+                        )
+            out["customPriorSpecification"] = parsed_cp
+
+        if isinstance(out.get("modelPrior"), str):
+            mp_map = {
+                "uniform": "uniform",
+                "betabinomial": "betaBinomial",
+                "beta-binomial": "betaBinomial",
+                "beta_binomial": "betaBinomial",
+                "wilson": "Wilson",
+                "castillo": "Castillo",
+                "bernoulli": "Bernoulli",
+                "custom": "custom",
+            }
+            low = out["modelPrior"].lower()
+            if low in mp_map:
+                out["modelPrior"] = mp_map[low]
+
+        for ck in ("credibleInterval", "descriptivePlotCiLevel", "barPlotCiInterval"):
+            if ck in out:
+                out[ck] = normalize_ci_level(out[ck])
+        return out
+
+
+class BayesianAnovaOptions(_BayesianAnovaBaseOptions):
+    pass
+
+
+class BayesianAncovaOptions(_BayesianAnovaBaseOptions):
+    covariates: list[str] = Field(default_factory=list)
+
+
+# ── Model Space & Prior Helpers ──────────────────────────────────────────────
+
+
+def _enumerate_models(
+    tested_terms: list[list[str]],
+    nuisance_terms: list[list[str]],
+    enforce_marginality: bool,
+) -> list[list[list[str]]]:
+    """Enumerate all valid subsets of `tested_terms` (respecting marginality if requested)."""
+    nuis_sets = [set(t) for t in nuisance_terms]
+    k = len(tested_terms)
+    subsets: list[list[list[str]]] = []
+    for mask in range(1 << k):
+        chosen = [tested_terms[i] for i in range(k) if (mask & (1 << i))]
+        if enforce_marginality:
+            present = [set(t) for t in chosen] + nuis_sets
+            valid = True
+            for t in chosen:
+                if len(t) <= 1:
+                    continue
+                ts = set(t)
+                for other in tested_terms:
+                    oset = set(other)
+                    if oset < ts and oset not in present:
+                        valid = False
+                        break
+                if not valid:
+                    break
+            if not valid:
+                continue
+        subsets.append(chosen)
+    return subsets
+
+
+def _compute_prior_probs(
+    subsets: list[list[list[str]]],
+    tested_terms: list[list[str]],
+    model_prior: str,
+    alpha: float,
+    beta: float,
+    wilson_lambda: float,
+    castillo_u: float,
+    bernoulli_p: float,
+    custom_priors: list[CustomPriorItem],
+    safe_map: dict[str, str],
+    enforce_marginality: bool = True,
+) -> list[float]:
+    p = len(tested_terms)
+    if p == 0 or len(subsets) <= 1:
+        return [1.0 / max(len(subsets), 1)] * len(subsets)
+
+    incl_map = {
+        term_key_canon([safe_map[c] for c in item.components if c in safe_map]): float(
+            np.clip(item.inclusionProbability, 1e-6, 1.0 - 1e-6)
+        )
+        for item in custom_priors
+    }
+    descendants_map = {
+        term_key_canon(tt): [
+            term_key_canon(other)
+            for other in tested_terms
+            if len(other) < len(tt) and set(other) < set(tt)
+        ]
+        for tt in tested_terms
+    }
+
+    raw_weights: list[float] = []
+    for chosen in subsets:
+        k = len(chosen)
+        if model_prior == "uniform":
+            raw_weights.append(1.0)
+        elif model_prior in ("betaBinomial", "Wilson", "Castillo"):
+            a = alpha if model_prior == "betaBinomial" else 1.0
+            if model_prior == "betaBinomial":
+                b = beta
+            elif model_prior == "Wilson":
+                b = max(wilson_lambda * float(p), 1e-6)
+            else:
+                b = max(float(p) ** castillo_u, 1e-6)
+            log_w = (
+                math.lgamma(k + a)
+                + math.lgamma(p - k + b)
+                - math.lgamma(a)
+                - math.lgamma(b)
+                - math.lgamma(p + a + b)
+                + math.lgamma(a + b)
+            )
+            raw_weights.append(math.exp(log_w))
+        elif model_prior == "Bernoulli":
+            raw_weights.append((bernoulli_p**k) * ((1.0 - bernoulli_p) ** (p - k)))
+        elif model_prior == "custom" and incl_map:
+            present = {term_key_canon(t) for t in chosen}
+            prob = 1.0
+            for tt in tested_terms:
+                tk = term_key_canon(tt)
+                if enforce_marginality and any(
+                    d not in present for d in descendants_map.get(tk, ())
+                ):
+                    continue
+                pi = incl_map.get(tk, 0.5)
+                prob *= pi if tk in present else (1.0 - pi)
+            raw_weights.append(prob)
+        else:
+            raw_weights.append(1.0)
+
+    total = sum(raw_weights)
+    return [w / total for w in raw_weights] if total > 0.0 else [1.0 / len(subsets)] * len(subsets)
+
+
+# ── Per-Model & Posterior CAS-Cached Steps ───────────────────────────────────
+
+
+@jasp.step(cache="auto")
+def _single_model_bf_step(
+    y: np.ndarray,
+    fixed_factors: dict[str, list[str]],
+    random_factors: dict[str, list[str]],
+    covariates: dict[str, list[float]],
+    terms: list[list[str]],
+    rscale_fixed: float,
+    rscale_random: float,
+    rscale_cont: float,
+    rscale_effects: dict[str, float] | None,
+    method: str,
+    iterations: int,
+    seed: int,
+    factor_levels: dict[str, list[str]] | None = None,
+) -> dict[str, float]:
+    """Evaluate a single linear model Bayes factor via `jaspbayes_rs.lm_bf` (per-model CAS hit!)."""
+    if not terms:
+        return {"log_bf10": 0.0, "bf10": 1.0, "rel_error": 0.0}
+    jb = _import_jaspbayes()
+    used_vars = {c for t in terms for c in t}
+    used_levels = (
+        {k: v for k, v in factor_levels.items() if k in used_vars}
+        if factor_levels
+        else None
+    )
+    res = jb.lm_bf(
+        y=y.tolist(),
+        fixed_factors={k: v for k, v in fixed_factors.items() if k in used_vars},
+        random_factors={k: v for k, v in random_factors.items() if k in used_vars},
+        covariates={k: v for k, v in covariates.items() if k in used_vars},
+        terms=terms,
+        rscale_fixed=rscale_fixed,
+        rscale_random=rscale_random,
+        rscale_cont=rscale_cont,
+        rscale_effects=rscale_effects,
+        method=method,
+        iterations=iterations,
+        seed=seed,
+        factor_levels=used_levels,
+    )
+    return {
+        "log_bf10": float(res["log_bf10"]),
+        "bf10": float(res["bf10"]),
+        "rel_error": float(res["rel_error"]),
+    }
+
+
+@jasp.step(cache="auto")
+def _posterior_sample_step(
+    y: np.ndarray,
+    fixed_factors: dict[str, list[str]],
+    random_factors: dict[str, list[str]],
+    covariates: dict[str, list[float]],
+    terms: list[list[str]],
+    rscale_fixed: float,
+    rscale_random: float,
+    rscale_cont: float,
+    rscale_effects: dict[str, float] | None,
+    iterations: int,
+    ci_level: float,
+    seed: int,
+    factor_levels: dict[str, list[str]] | None = None,
+) -> dict[str, Any]:
+    """Gibbs posterior sampling for a single JZS linear model via `jaspbayes_rs.sample_posterior`."""
+    jb = _import_jaspbayes()
+    used_vars = {c for t in terms for c in t}
+    used_levels = (
+        {k: v for k, v in factor_levels.items() if k in used_vars}
+        if factor_levels
+        else None
+    )
+    post = jb.sample_posterior(
+        y=y.tolist(),
+        fixed_factors={k: v for k, v in fixed_factors.items() if k in used_vars},
+        random_factors={k: v for k, v in random_factors.items() if k in used_vars},
+        covariates={k: v for k, v in covariates.items() if k in used_vars},
+        terms=terms,
+        rscale_fixed=rscale_fixed,
+        rscale_random=rscale_random,
+        rscale_cont=rscale_cont,
+        rscale_effects=rscale_effects,
+        iterations=iterations,
+        n_chains=4,
+        ci_level=ci_level,
+        seed=seed,
+        factor_levels=used_levels,
+    )
+    z_crit = float(stats.norm.ppf(1.0 - (1.0 - ci_level) / 2.0))
+    r2_lo = float(post["r_squared_ci_lower"])
+    r2_hi = float(post["r_squared_ci_upper"])
+    r2_sd = max((r2_hi - r2_lo) / (2.0 * z_crit), 0.0) if z_crit > 0.0 else 0.0
+    sig2_mean = float(np.var(y, ddof=1)) if len(y) > 1 else 1.0
+    for s in post["summaries"]:
+        if str(s["name"]) == "sig2":
+            sig2_mean = max(float(s["mean"]), 1e-12)
+            break
+    summaries = [
+        {
+            "name": str(s["name"]),
+            "mean": float(s["mean"]),
+            "sd": float(s["sd"]),
+            "median": float(s["median"]),
+            "ci_lower": float(s["ci_lower"]),
+            "ci_upper": float(s["ci_upper"]),
+        }
+        for s in post["summaries"]
+        if str(s["name"]) != "sig2" and not str(s["name"]).startswith("g_")
+    ]
+    return {
+        "summaries": summaries,
+        "sig2_mean": sig2_mean,
+        "r_squared_mean": float(post["r_squared_mean"]),
+        "r_squared_sd": r2_sd,
+        "r_squared_ci_lower": r2_lo,
+        "r_squared_ci_upper": r2_hi,
+    }
+
+
+@jasp.step(cache="auto")
+def _bayes_posthoc_step(
+    y: np.ndarray,
+    factor_vals: list[str],
+    null_control: bool,
+    levels: list[str] | None = None,
+) -> list[dict[str, Any]]:
+    jb = _import_jaspbayes()
+    res = jb.post_hoc_comparisons(
+        y=y.tolist(),
+        factor_vals=factor_vals,
+        paired=False,
+        null_control=null_control,
+        rscale=math.sqrt(2.0) / 2.0,
+        levels=levels,
+    )
+    return [
+        {
+            "level_1": str(r["level_1"]),
+            "level_2": str(r["level_2"]),
+            "prior_odds": float(r["prior_odds"]),
+            "post_odds": float(r["post_odds"]),
+            "log_bf10_uncorrected": float(r["log_bf10_uncorrected"]),
+            "bf10_uncorrected": float(r["bf10_uncorrected"]),
+            "rel_error": float(r["rel_error"]),
+        }
+        for r in res
+    ]
+
+
+# ── BMA Mixing & Diagnostic Plots ────────────────────────────────────────────
+
+
+def _mix_model_posteriors(
+    per_model_posts: list[dict[str, Any]],
+    weights: np.ndarray,
+    ci_level: float,
+    seed: int,
+) -> dict[str, Any]:
+    """Conditional BMA summaries matching JASP's `weightedMeans / weights` over active models."""
+    all_param_order: list[str] = []
+    seen: set[str] = set()
+    by_model: list[dict[str, dict[str, Any]]] = []
+    for p in per_model_posts:
+        d = {s["name"]: s for s in p["summaries"]}
+        for nm in d:
+            if nm not in seen:
+                seen.add(nm)
+                all_param_order.append(nm)
+        by_model.append(d)
+
+    rng = np.random.default_rng(seed)
+    n_mix = 12000
+    alpha = 1.0 - ci_level
+
+    summaries: list[dict[str, Any]] = []
+    for nm in all_param_order:
+        active_indices = [idx for idx, bm in enumerate(by_model) if nm in bm]
+        if not active_indices:
+            continue
+        w_sub = np.array([max(float(weights[idx]), 0.0) for idx in active_indices], dtype=np.float64)
+        w_sub_sum = float(np.sum(w_sub))
+        if w_sub_sum <= 0.0:
+            w_cond = np.full(len(active_indices), 1.0 / len(active_indices), dtype=np.float64)
+        else:
+            w_cond = w_sub / w_sub_sum
+
+        mix_mean = 0.0
+        mix_second = 0.0
+        chunks: list[np.ndarray] = []
+        components: list[tuple[float, float, float]] = []
+        counts_cond = rng.multinomial(n_mix, w_cond)
+        for loc_i, model_idx in enumerate(active_indices):
+            w_k = float(w_cond[loc_i])
+            s = by_model[model_idx][nm]
+            mu_i = float(s["mean"])
+            sd_i = max(float(s["sd"]), 0.0)
+            mix_mean += w_k * mu_i
+            mix_second += w_k * (sd_i * sd_i + mu_i * mu_i)
+            components.append((w_k, mu_i, sd_i))
+            cnt = int(counts_cond[loc_i])
+            if cnt > 0:
+                chunks.append(rng.normal(mu_i, sd_i, size=cnt))
+
+        mix_sd = math.sqrt(max(mix_second - mix_mean * mix_mean, 0.0))
+        if len(active_indices) == 1:
+            only_s = by_model[active_indices[0]][nm]
+            q_lo = float(only_s["ci_lower"])
+            q_med = float(only_s["median"])
+            q_hi = float(only_s["ci_upper"])
+        else:
+            draws = np.concatenate(chunks) if chunks else np.array([mix_mean])
+            q_lo, q_med, q_hi = [
+                float(q) for q in np.quantile(draws, [alpha / 2.0, 0.5, 1.0 - alpha / 2.0])
+            ]
+        summaries.append(
+            {
+                "name": nm,
+                "mean": mix_mean,
+                "sd": mix_sd,
+                "median": q_med,
+                "ci_lower": q_lo,
+                "ci_upper": q_hi,
+                "components": components,
+            }
+        )
+
+    counts = rng.multinomial(n_mix, weights)
+    r2_mean = 0.0
+    r2_second = 0.0
+    r2_chunks: list[np.ndarray] = []
+    r2_components: list[tuple[float, float, float]] = []
+    for idx, cnt in enumerate(counts):
+        w_i = float(weights[idx])
+        p = per_model_posts[idx]
+        m_r2 = float(p["r_squared_mean"])
+        sd_r2 = max(float(p["r_squared_sd"]), 0.0)
+        r2_mean += w_i * m_r2
+        r2_second += w_i * (sd_r2 * sd_r2 + m_r2 * m_r2)
+        r2_components.append((w_i, m_r2, sd_r2))
+        if cnt > 0:
+            r2_chunks.append(np.clip(rng.normal(m_r2, sd_r2, size=int(cnt)), 0.0, 1.0))
+    r2_sd = math.sqrt(max(r2_second - r2_mean * r2_mean, 0.0))
+    r2_draws = np.concatenate(r2_chunks) if r2_chunks else np.array([r2_mean])
+    r2_lo, r2_hi = [float(q) for q in np.quantile(r2_draws, [alpha / 2.0, 1.0 - alpha / 2.0])]
+
+    return {
+        "summaries": summaries,
+        "r_squared_mean": r2_mean,
+        "r_squared_sd": r2_sd,
+        "r_squared_ci_lower": r2_lo,
+        "r_squared_ci_upper": r2_hi,
+        "r2_components": r2_components,
+    }
+
+
+def _split_safe_param(name: str, s2o: dict[str, str], display_map: dict[str, str]) -> tuple[str, str]:
+    if name == "mu":
+        return ("Intercept", "")
+    if ":" in name:
+        vars_p: list[str] = []
+        lvls_p: list[str] = []
+        for seg in name.split(":"):
+            if "-" in seg:
+                s_id, lv = seg.split("-", 1)
+                orig = s2o.get(s_id, s_id)
+                vars_p.append(display_map.get(orig, jg.decode_label(orig)))
+                lvls_p.append(lv)
+            else:
+                orig = s2o.get(seg, seg)
+                vars_p.append(display_map.get(orig, jg.decode_label(orig)))
+        return (INTERACTION_SEP.join(vars_p), " & ".join(lvls_p))
+    if "-" in name:
+        s_id, lv = name.split("-", 1)
+        orig = s2o.get(s_id, s_id)
+        return (display_map.get(orig, jg.decode_label(orig)), lv)
+    orig = s2o.get(name, name)
+    return (display_map.get(orig, jg.decode_label(orig)), "")
+
+
+def _mix_norm_density(grid: np.ndarray, s: dict[str, Any]) -> np.ndarray:
+    comps = s.get("components")
+    if comps:
+        dens = np.zeros_like(grid, dtype=np.float64)
+        for w_k, mu_k, sd_k in comps:
+            dens += float(w_k) * stats.norm.pdf(grid, loc=float(mu_k), scale=max(float(sd_k), 1e-4))
+        return dens
+    sd = max(float(s["sd"]), 1e-4)
+    return stats.norm.pdf(grid, loc=float(s["mean"]), scale=sd)
+
+
+def _emit_marginal_posterior_plots(
+    summaries: list[dict[str, Any]],
+    s2o: dict[str, str],
+    display_map: dict[str, str],
+    group_mode: Literal["grouped", "individual"],
+    ci_level: float,
+    prefix: str,
+    title_prefix: str,
+    report: jasp.Report,
+) -> None:
+    by_var: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for s in summaries:
+        var_disp, lvl = _split_safe_param(s["name"], s2o, display_map)
+        by_var.setdefault(var_disp, []).append((lvl or var_disp, s))
+
+    ci_pct = int(round(ci_level * 100))
+    for var_disp, items in by_var.items():
+        slug_v = clean_slug(var_disp)
+        if group_mode == "grouped" and len(items) > 1:
+            rows: list[dict[str, Any]] = []
+            lo_all = min(min(float(s["ci_lower"]), float(s["mean"]) - 3.5 * max(float(s["sd"]), 1e-3)) for _, s in items)
+            hi_all = max(max(float(s["ci_upper"]), float(s["mean"]) + 3.5 * max(float(s["sd"]), 1e-3)) for _, s in items)
+            grid = np.linspace(lo_all, hi_all, 140)
+            for lvl, s in items:
+                dens = _mix_norm_density(grid, s)
+                for xv, dv in zip(grid.tolist(), dens.tolist()):
+                    rows.append({"x": xv, "density": dv, "level": lvl})
+            df_p = pl.DataFrame(rows)
+            x_title = f"Effect ({var_disp})"
+            zero_rule = (
+                alt.Chart(pl.DataFrame({"x": [0.0]}))
+                .mark_rule(strokeDash=[4, 4], opacity=0.55)
+                .encode(x=alt.X("x:Q", title=x_title))
+            )
+            curves = (
+                alt.Chart(df_p)
+                .mark_line(strokeWidth=2.0)
+                .encode(
+                    x=alt.X("x:Q", title=x_title),
+                    y=alt.Y("density:Q", title="Posterior Density"),
+                    color=alt.Color(
+                        "level:N",
+                        title="Level",
+                        sort=[lvl for lvl, _ in items],
+                        legend=alt.Legend(title="Level"),
+                    ),
+                    tooltip=[
+                        alt.Tooltip("level:N", title="Level"),
+                        alt.Tooltip("x:Q", format=".3f", title="Value"),
+                        alt.Tooltip("density:Q", format=".4f", title="Density"),
+                    ],
+                )
+            )
+            chart = (
+                alt.layer(zero_rule, curves)
+                .resolve_scale(color="shared")
+                .resolve_legend(color="shared")
+                .properties(width=460, height=300)
+            )
+            report.plot(
+                f"{prefix}/{slug_v}",
+                f"{title_prefix} \u2014 {var_disp}",
+                chart,
+                width=460,
+                height=300,
+            )
+        else:
+            for lvl, s in items:
+                sd = max(float(s["sd"]), 1e-4)
+                lo_g = min(float(s["ci_lower"]), float(s["mean"]) - 4.0 * sd)
+                hi_g = max(float(s["ci_upper"]), float(s["mean"]) + 4.0 * sd)
+                grid = np.linspace(lo_g, hi_g, 140)
+                dens = _mix_norm_density(grid, s)
+                df_p = pl.DataFrame({"x": grid.tolist(), "density": dens.tolist()})
+                max_d = float(np.max(dens)) if float(np.max(dens)) > 0.0 else 1.0
+                x_title = f"{var_disp} ({lvl})" if lvl != var_disp else var_disp
+                y_scale = alt.Scale(domain=[0.0, max_d * 1.18])
+                area = (
+                    alt.Chart(df_p)
+                    .mark_area(opacity=0.25)
+                    .encode(
+                        x=alt.X("x:Q", title=x_title),
+                        y=alt.Y("density:Q", title="Posterior Density", scale=y_scale),
+                    )
+                )
+                line = (
+                    alt.Chart(df_p)
+                    .mark_line(strokeWidth=2.0)
+                    .encode(
+                        x=alt.X("x:Q", title=x_title),
+                        y=alt.Y("density:Q", title="Posterior Density", scale=y_scale),
+                        tooltip=[
+                            alt.Tooltip("x:Q", format=".3f", title="Value"),
+                            alt.Tooltip("density:Q", format=".4f", title="Density"),
+                        ],
+                    )
+                )
+                bar_y = max_d * 1.09
+                cri_df = pl.DataFrame(
+                    [
+                        {
+                            "lo": s["ci_lower"],
+                            "hi": s["ci_upper"],
+                            "mean": s["mean"],
+                            "y": bar_y,
+                        }
+                    ]
+                )
+                cri_rule = (
+                    alt.Chart(cri_df)
+                    .mark_rule(strokeWidth=2.0)
+                    .encode(
+                        x=alt.X("lo:Q", title=x_title),
+                        x2="hi:Q",
+                        y=alt.Y("y:Q", title="Posterior Density", scale=y_scale),
+                    )
+                )
+                cri_pt = (
+                    alt.Chart(cri_df)
+                    .mark_point(filled=True, size=65)
+                    .encode(
+                        x=alt.X("mean:Q", title=x_title),
+                        y=alt.Y("y:Q", title="Posterior Density", scale=y_scale),
+                        tooltip=[
+                            alt.Tooltip("mean:Q", format=".3f", title="Mean"),
+                            alt.Tooltip("lo:Q", format=".3f", title=f"{ci_pct}% CrI Lower"),
+                            alt.Tooltip("hi:Q", format=".3f", title=f"{ci_pct}% CrI Upper"),
+                        ],
+                    )
+                )
+                chart = alt.layer(area, line, cri_rule, cri_pt).properties(
+                    width=440, height=280
+                )
+                slug = f"{slug_v}_{clean_slug(lvl)}" if lvl != var_disp else slug_v
+                ttl = (
+                    f"{title_prefix} \u2014 {var_disp} ({lvl})"
+                    if lvl != var_disp
+                    else f"{title_prefix} \u2014 {var_disp}"
+                )
+                report.plot(f"{prefix}/{slug}", ttl, chart, width=440, height=280)
+
+
+def _build_rsq_plot(post: dict[str, Any], ci_level: float) -> alt.LayerChart:
+    sd = max(float(post["r_squared_sd"]), 1e-3)
+    lo = max(0.0, float(post["r_squared_mean"]) - 4.0 * sd)
+    hi = min(1.0, float(post["r_squared_mean"]) + 4.0 * sd)
+    if hi <= lo:
+        lo, hi = 0.0, 1.0
+    grid = np.linspace(lo, hi, 140)
+    comps = post.get("r2_components")
+    if comps:
+        dens = np.zeros_like(grid, dtype=np.float64)
+        for w_k, mu_k, sd_k in comps:
+            dens += float(w_k) * stats.norm.pdf(grid, loc=float(mu_k), scale=max(float(sd_k), 1e-3))
+    else:
+        dens = stats.norm.pdf(grid, loc=post["r_squared_mean"], scale=sd)
+    max_d = float(np.max(dens)) if float(np.max(dens)) > 0.0 else 1.0
+    df_p = pl.DataFrame({"r2": grid.tolist(), "density": dens.tolist()})
+    ci_pct = int(round(ci_level * 100))
+    x_scale = alt.Scale(domain=[lo, hi])
+    y_scale = alt.Scale(domain=[0.0, max_d * 1.18])
+    area = (
+        alt.Chart(df_p)
+        .mark_area(opacity=0.25)
+        .encode(
+            x=alt.X("r2:Q", title="R²", scale=x_scale),
+            y=alt.Y("density:Q", title="Posterior Density", scale=y_scale),
+        )
+    )
+    line = (
+        alt.Chart(df_p)
+        .mark_line(strokeWidth=2.0)
+        .encode(
+            x=alt.X("r2:Q", title="R²", scale=x_scale),
+            y=alt.Y("density:Q", title="Posterior Density", scale=y_scale),
+            tooltip=[
+                alt.Tooltip("r2:Q", format=".3f", title="R²"),
+                alt.Tooltip("density:Q", format=".3f", title="Density"),
+            ],
+        )
+    )
+    bar_y = max_d * 1.09
+    cri_df = pl.DataFrame(
+        [
+            {
+                "lo": post["r_squared_ci_lower"],
+                "hi": post["r_squared_ci_upper"],
+                "mean": post["r_squared_mean"],
+                "y": bar_y,
+            }
+        ]
+    )
+    cri_rule = (
+        alt.Chart(cri_df)
+        .mark_rule(strokeWidth=2.0)
+        .encode(
+            x=alt.X("lo:Q", title="R²", scale=x_scale),
+            x2="hi:Q",
+            y=alt.Y("y:Q", title="Posterior Density", scale=y_scale),
+        )
+    )
+    cri_pt = (
+        alt.Chart(cri_df)
+        .mark_point(filled=True, size=70)
+        .encode(
+            x=alt.X("mean:Q", title="R²", scale=x_scale),
+            y=alt.Y("y:Q", title="Posterior Density", scale=y_scale),
+            tooltip=[
+                alt.Tooltip("mean:Q", format=".3f", title="Mean R²"),
+                alt.Tooltip("lo:Q", format=".3f", title=f"{ci_pct}% CrI Lower"),
+                alt.Tooltip("hi:Q", format=".3f", title=f"{ci_pct}% CrI Upper"),
+            ],
+        )
+    )
+    return alt.layer(area, line, cri_rule, cri_pt).properties(width=460, height=300)
+
+
+def _build_bayes_param_design(
+    y_len: int,
+    fixed_dict: dict[str, list[str]],
+    random_dict: dict[str, list[str]],
+    cov_dict: dict[str, list[float]],
+    summaries: list[dict[str, Any]],
+) -> tuple[np.ndarray, np.ndarray]:
+    """Build full one-hot/centered covariate design matrix aligned column-for-column with `summaries`."""
+    all_facs: dict[str, np.ndarray] = {}
+    for k, v in fixed_dict.items():
+        all_facs[k] = np.asarray(v, dtype=object)
+    for k, v in random_dict.items():
+        all_facs[k] = np.asarray(v, dtype=object)
+    all_covs: dict[str, np.ndarray] = {}
+    for k, v in cov_dict.items():
+        arr = np.asarray(v, dtype=np.float64)
+        all_covs[k] = arr - float(np.mean(arr))
+
+    cols: list[np.ndarray] = []
+    mu_vec: list[float] = []
+    for s in summaries:
+        nm = str(s["name"])
+        mu_vec.append(float(s["mean"]))
+        if nm == "mu":
+            cols.append(np.ones(y_len, dtype=np.float64))
+            continue
+        vec = np.ones(y_len, dtype=np.float64)
+        for seg in nm.split(":"):
+            if "-" in seg:
+                sid, lv = seg.split("-", 1)
+                if sid in all_facs:
+                    vec = vec * (all_facs[sid] == lv).astype(np.float64)
+            elif seg in all_covs:
+                vec = vec * all_covs[seg]
+        cols.append(vec)
+    if not cols:
+        return np.ones((y_len, 1), dtype=np.float64), np.zeros(1, dtype=np.float64)
+    return np.column_stack(cols), np.asarray(mu_vec, dtype=np.float64)
+
+
+def _compute_posterior_predictive_residuals(
+    y: np.ndarray,
+    fixed_dict: dict[str, list[str]],
+    random_dict: dict[str, list[str]],
+    cov_dict: dict[str, list[float]],
+    per_model_posts: list[dict[str, Any]],
+    weights: np.ndarray,
+    ci_level: float,
+    seed: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute per-observation posterior predictive residual mean & CrI across weighted models."""
+    n = len(y)
+    rng = np.random.default_rng(seed)
+    n_draws = 800
+    counts = rng.multinomial(n_draws, weights)
+    resid_draws_list: list[np.ndarray] = []
+
+    for idx, cnt in enumerate(counts):
+        c_int = int(cnt)
+        if c_int <= 0:
+            continue
+        p = per_model_posts[idx]
+        Z, mu_vec = _build_bayes_param_design(
+            n, fixed_dict, random_dict, cov_dict, p["summaries"]
+        )
+        yhat_mean = Z @ mu_vec
+        sig2 = max(float(p.get("sig2_mean", np.var(y - yhat_mean, ddof=1))), 1e-12)
+        U, svals, _ = np.linalg.svd(Z, full_matrices=False)
+        keep = svals > (1e-10 * float(svals[0])) if len(svals) > 0 and svals[0] > 0 else np.zeros(len(svals), dtype=bool)
+        U_k = U[:, keep]
+        r_rank = U_k.shape[1]
+        if r_rank > 0:
+            eps = rng.normal(0.0, math.sqrt(sig2), size=(r_rank, c_int))
+            yhat_draws = yhat_mean[:, None] + U_k @ eps
+        else:
+            yhat_draws = np.repeat(yhat_mean[:, None], c_int, axis=1)
+        resid_draws_list.append(y[:, None] - yhat_draws)
+
+    all_resids = np.hstack(resid_draws_list)
+    mean_r = np.mean(all_resids, axis=1)
+    h = (1.0 - ci_level) / 2.0
+    q_lo, q_hi = np.quantile(all_resids, [h, 1.0 - h], axis=1)
+    return mean_r, q_lo, q_hi
+
+
+# ── Shared Runner ────────────────────────────────────────────────────────────
+
+
+def _run_bayesian_anova_ancova(
+    data: jasp.Dataset, opts: _BayesianAnovaBaseOptions, *, is_ancova: bool
+) -> jasp.Report:
+    report = jasp.Report()
+    label = "ANCOVA" if is_ancova else "ANOVA"
+    covs = list(opts.covariates) if isinstance(opts, BayesianAncovaOptions) else []
+    all_facs = list(dict.fromkeys([*opts.fixedFactors, *opts.randomFactors]))
+
+    bf_col_label = jg.bf_symbol(opts.bayesFactorType, "two-sided")
+    model_cols = [
+        jasp.TableColumn(key="model", label="Models", type="string"),
+        jasp.TableColumn(key="p_m", label="P(M)", type="number"),
+        jasp.TableColumn(key="p_m_data", label="P(M|data)", type="number"),
+        jasp.TableColumn(key="bf_m", label="BFₘ", type="number"),
+        jasp.TableColumn(key="bf", label=bf_col_label, type="number"),
+        jasp.TableColumn(key="error_pct", label="error %", type="number"),
+    ]
+
+    if not opts.dependent or (not all_facs and not covs):
+        report.table("model_comparison", "Model Comparison", columns=model_cols, rows=[])
+        report.callout(
+            "setup_hint",
+            f"Assign a Dependent Variable and at least one Factor to run Bayesian {label}.",
+            level="info",
+            title="Waiting for variables",
+        )
+        return report
+
+    terms_parsed = opts.modelTerms or default_model_terms(all_facs, covs)
+    if not terms_parsed:
+        raise ValueError("At least one model term is required.")
+
+    dep_col = opts.dependent
+    req_cols = list(dict.fromkeys([dep_col, *all_facs, *covs]))
+    display_map = build_display_map(data, req_cols)
+    dep_disp = display_map.get(dep_col, jg.decode_label(dep_col))
+
+    sub = data.select(req_cols)
+    raw_df = sub.to_polars()
+    raw_rids = sub.base_row_ids()
+    if raw_rids is None or len(raw_rids) != raw_df.height:
+        raw_rids = list(range(raw_df.height))
+
+    valid_exprs: list[pl.Expr] = [
+        pl.col(dep_col).cast(pl.Float64).is_finite()
+    ] + [pl.col(cv).cast(pl.Float64).is_finite() for cv in covs] + [
+        pl.col(fv).is_not_null() for fv in all_facs
+    ]
+    mask_series = raw_df.select(pl.all_horizontal(valid_exprs).alias("__ok")).get_column("__ok")
+    ok_list = mask_series.to_list()
+    df_clean = raw_df.filter(mask_series)
+    rids_clean = [int(rid) for rid, ok in zip(raw_rids, ok_list) if ok]
+
+    if df_clean.height < 3:
+        raise ValueError("Not enough complete observations for Bayesian ANOVA.")
+
+    for fv in all_facs:
+        if df_clean.get_column(fv).cast(pl.String).n_unique() < 2:
+            raise ValueError(
+                f"Factor '{display_map.get(fv, fv)}' must have at least 2 observed levels."
+            )
+
+    # Map original column names to clean syntactic safe identifiers (`F0..`, `R0..`, `C0..`)
+    safe_map: dict[str, str] = {}
+    s2o: dict[str, str] = {}
+    for idx, f in enumerate(opts.fixedFactors):
+        sid = f"F{idx}"
+        safe_map[f] = sid
+        s2o[sid] = f
+    for idx, r in enumerate(opts.randomFactors):
+        if r not in safe_map:
+            sid = f"R{idx}"
+            safe_map[r] = sid
+            s2o[sid] = r
+    for idx, c in enumerate(covs):
+        sid = f"C{idx}"
+        safe_map[c] = sid
+        s2o[sid] = c
+
+    y_arr = np.asarray(
+        df_clean.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64
+    )
+    fixed_dict = {
+        safe_map[f]: df_clean.get_column(f).cast(pl.String).to_list()
+        for f in opts.fixedFactors
+    }
+    random_dict = {
+        safe_map[r]: df_clean.get_column(r).cast(pl.String).to_list()
+        for r in opts.randomFactors
+        if r in safe_map
+    }
+    fac_levels = factor_level_orders(df_clean, all_facs)
+    safe_factor_levels = {
+        safe_map[f]: fac_levels[f] for f in all_facs if f in safe_map
+    }
+    cov_dict = {
+        safe_map[c]: [float(x) for x in df_clean.get_column(c).cast(pl.Float64).to_list()]
+        for c in covs
+    }
+
+    tested_safe: list[list[str]] = []
+    nuisance_safe: list[list[str]] = []
+    for t in terms_parsed:
+        st = [safe_map[c] for c in t.components if c in safe_map]
+        if not st:
+            continue
+        if t.isNuisance:
+            nuisance_safe.append(st)
+        else:
+            tested_safe.append(st)
+
+    if not tested_safe:
+        raise ValueError(
+            "Bayes factor is undefined -- all effects are specified as nuisance."
+        )
+
+    subsets = _enumerate_models(
+        tested_safe, nuisance_safe, opts.enforcePrincipleOfMarginalityFixedEffects
+    )
+    jasp.check_limit(
+        "models",
+        len(subsets),
+        100,
+        step_id="banova_model_space",
+        title="Model Comparison",
+    )
+
+    eff_seed = opts.seed if opts.setSeed else 42
+    num_acc_iters = (
+        opts.samplesNumericAccuracy
+        if opts.samplingMethodNumericAccuracy == "manual"
+        else 10000
+    )
+    mcmc_iters_bma = opts.samplesMCMC if opts.samplingMethodMCMC == "manual" else 10000
+    mcmc_iters_smi = opts.samplesMCMC if opts.samplingMethodMCMC == "manual" else 1000
+    rs_method = "laplace" if opts.integrationMethod == "laplace" else "auto"
+
+    cov_safe_set = {safe_map[c] for c in covs if c in safe_map}
+    if opts.priorSpecificationMode == "perTerm":
+        eff_rscale_fixed = 0.5
+        eff_rscale_random = 1.0
+        eff_rscale_cont = opts.cauchyPriorScaleCovariates if is_ancova else 0.354
+        rscale_effects: dict[str, float] | None = {}
+        for item in opts.customPriorSpecification:
+            if is_ancova and any(c in covs for c in item.components):
+                continue
+            sc = [safe_map[c] for c in item.components if c in safe_map]
+            if sc and not any(s in cov_safe_set for s in sc):
+                rscale_effects[term_key(sc)] = float(item.scaleFixedEffects)
+    else:
+        eff_rscale_fixed = opts.cauchyPriorScaleFixedEffects
+        eff_rscale_random = opts.cauchyPriorScaleRandomEffects
+        eff_rscale_cont = opts.cauchyPriorScaleCovariates if is_ancova else 0.354
+        rscale_effects = None
+
+    # Evaluate each model via its own CAS-cached step!
+    raw_bfs: list[dict[str, float]] = []
+    model_term_lists: list[list[list[str]]] = []
+    for chosen in subsets:
+        m_terms = [*nuisance_safe, *chosen]
+        model_term_lists.append(m_terms)
+        res_m = _single_model_bf_step(
+            y_arr,
+            fixed_dict,
+            random_dict,
+            cov_dict,
+            m_terms,
+            eff_rscale_fixed,
+            eff_rscale_random,
+            eff_rscale_cont,
+            rscale_effects,
+            rs_method,
+            num_acc_iters,
+            eff_seed,
+            factor_levels=safe_factor_levels,
+        )
+        raw_bfs.append(res_m)
+
+    null_lbf = float(raw_bfs[0]["log_bf10"])
+    null_err = float(raw_bfs[0]["rel_error"])
+
+    prior_probs = _compute_prior_probs(
+        subsets,
+        tested_safe,
+        opts.modelPrior,
+        opts.betaBinomialParameterA,
+        opts.betaBinomialParameterB,
+        opts.wilsonParameterLambda,
+        opts.castilloParameterU,
+        opts.bernoulliParameter,
+        opts.customPriorSpecification,
+        safe_map,
+        enforce_marginality=opts.enforcePrincipleOfMarginalityFixedEffects,
+    )
+
+    log_priors = [math.log(p) if p > 0.0 else -math.inf for p in prior_probs]
+    log_bf_vs_null = [float(r["log_bf10"]) - null_lbf for r in raw_bfs]
+    err_vs_null = [
+        0.0 if idx == 0 else math.hypot(float(r["rel_error"]), null_err)
+        for idx, r in enumerate(raw_bfs)
+    ]
+
+    log_unnorm = [
+        lp + lb if (math.isfinite(lp) and math.isfinite(lb)) else -math.inf
+        for lp, lb in zip(log_priors, log_bf_vs_null)
+    ]
+    lse_po = logsumexp(log_unnorm)
+    log_posts = [lu - lse_po for lu in log_unnorm] if math.isfinite(lse_po) else [float("nan")] * len(subsets)
+    post_probs = [safe_exp(lp) for lp in log_posts]
+
+    m_count = len(subsets)
+    bf_ms: list[float] = []
+    for i in range(m_count):
+        pr = prior_probs[i]
+        if math.isfinite(log_posts[i]) and 0.0 < pr < 1.0:
+            lpo_other = logsumexp([log_posts[j] for j in range(m_count) if j != i])
+            lpr_other = logsumexp([log_priors[j] for j in range(m_count) if j != i])
+            if math.isfinite(lpo_other) and math.isfinite(lpr_other):
+                bf_ms.append(safe_exp((log_posts[i] - lpo_other) - (log_priors[i] - lpr_other)))
+            else:
+                bf_ms.append(float("inf") if math.isfinite(log_posts[i]) else 0.0)
+        else:
+            bf_ms.append(float("nan"))
+
+    def _fmt_safe_term(st: list[str]) -> str:
+        return term_display_str([s2o.get(c, c) for c in st], display_map)
+
+    nuis_txt = ", ".join(_fmt_safe_term(nt) for nt in nuisance_safe)
+    model_rows: list[dict[str, Any]] = []
+    for idx, (chosen, m_terms) in enumerate(zip(subsets, model_term_lists)):
+        is_null = len(chosen) == 0
+        if is_null:
+            lbl = f"Null model (incl. {nuis_txt})" if nuisance_safe else "Null model"
+        else:
+            parts = chosen if opts.hideNuisanceParameters else [*chosen, *nuisance_safe]
+            lbl = " + ".join(_fmt_safe_term(t) for t in parts)
+        model_rows.append(
+            {
+                "idx": idx,
+                "label": lbl,
+                "terms": m_terms,
+                "chosen_keys": frozenset(term_key_canon(t) for t in chosen),
+                "prior_prob": prior_probs[idx],
+                "post_prob": post_probs[idx],
+                "bf_m": bf_ms[idx],
+                "log_bf10": log_bf_vs_null[idx],
+                "rel_error": err_vs_null[idx],
+                "is_null": is_null,
+            }
+        )
+
+    # ── 1. Model Comparison Table ───────────────────────────────────────────
+    sorted_models = sorted(
+        model_rows,
+        key=lambda m: (
+            m["post_prob"] if math.isfinite(m["post_prob"]) else -1.0,
+            m["log_bf10"] if math.isfinite(m["log_bf10"]) else -1e300,
+        ),
+        reverse=True,
+    )
+    if opts.bayesFactorOrder == "nullModelTop":
+        ordered_models = [
+            *[m for m in sorted_models if m["is_null"]],
+            *[m for m in sorted_models if not m["is_null"]],
+        ]
+    else:
+        ordered_models = sorted_models
+
+    ref_lbf = ordered_models[0]["log_bf10"] if ordered_models else 0.0
+    ref_err = ordered_models[0]["rel_error"] if ordered_models else 0.0
+    shown_models = (
+        ordered_models[: opts.numModelsShown]
+        if opts.modelsShown == "limited"
+        else ordered_models
+    )
+    mc_rows: list[dict[str, Any]] = []
+    for pos, m in enumerate(shown_models):
+        rel_lbf = m["log_bf10"] - ref_lbf
+        if pos == 0:
+            bf_val = 0.0 if opts.bayesFactorType == "LogBF10" else 1.0
+            err_val: float | None = None
+        else:
+            bf_val = jg.bf_display_value(
+                safe_exp(rel_lbf), opts.bayesFactorType, log_bf10=rel_lbf
+            )
+            if math.isfinite(m["rel_error"]) and math.isfinite(ref_err):
+                err_val = math.hypot(m["rel_error"], ref_err) * 100.0
+            else:
+                err_val = None
+        mc_rows.append(
+            sanitize_row(
+                {
+                    "model": m["label"],
+                    "p_m": m["prior_prob"],
+                    "p_m_data": m["post_prob"],
+                    "bf_m": m["bf_m"],
+                    "bf": bf_val,
+                    "error_pct": err_val,
+                }
+            )
+        )
+
+    mc_footnotes: list[jasp.Footnote] = []
+    if nuisance_safe:
+        mc_footnotes.append(
+            jasp.Footnote(id="fn_nuis", text=f"All models include {nuis_txt}.")
+        )
+    if opts.modelsShown == "limited" and len(ordered_models) > len(shown_models):
+        mc_footnotes.append(
+            jasp.Footnote(
+                id="fn_trunc",
+                text=f"Table displays the top {len(shown_models)} of {len(ordered_models)} models.",
+            )
+        )
+
+    report.table(
+        "model_comparison",
+        "Model Comparison",
+        columns=model_cols,
+        rows=mc_rows,
+        footnotes=mc_footnotes,
+    )
+
+    # ── 2. Analysis of Effects Table ────────────────────────────────────────
+    if opts.effects:
+        use_matched = (
+            opts.effectsType == "matchedModels"
+            and opts.enforcePrincipleOfMarginalityFixedEffects
+        )
+        eff_rows: list[dict[str, Any]] = []
+        for tt in tested_safe:
+            tk = term_key_canon(tt)
+            tset = set(tt)
+            if use_matched:
+                higher_keys = {
+                    term_key_canon(other)
+                    for other in tested_safe
+                    if len(other) > len(tt) and tset < set(other)
+                }
+                inc_idx = [
+                    i
+                    for i, m in enumerate(model_rows)
+                    if tk in m["chosen_keys"] and m["chosen_keys"].isdisjoint(higher_keys)
+                ]
+                stripped = {m["chosen_keys"] - {tk} for m in [model_rows[i] for i in inc_idx]}
+                exc_idx = [
+                    i for i, m in enumerate(model_rows) if m["chosen_keys"] in stripped
+                ]
+            else:
+                inc_idx = [i for i, m in enumerate(model_rows) if tk in m["chosen_keys"]]
+                exc_idx = [i for i, m in enumerate(model_rows) if tk not in m["chosen_keys"]]
+
+            lp_in = logsumexp([log_priors[i] for i in inc_idx])
+            lp_ex = logsumexp([log_priors[i] for i in exc_idx])
+            lpo_in = logsumexp([log_posts[i] for i in inc_idx])
+            lpo_ex = logsumexp([log_posts[i] for i in exc_idx])
+            p_in = safe_exp(lp_in) if inc_idx else 0.0
+            p_ex = safe_exp(lp_ex) if exc_idx else 0.0
+            po_in = safe_exp(lpo_in) if inc_idx else 0.0
+            po_ex = safe_exp(lpo_ex) if exc_idx else 0.0
+            if inc_idx and exc_idx and math.isfinite(lp_in) and math.isfinite(lp_ex):
+                if math.isfinite(lpo_in) and math.isfinite(lpo_ex):
+                    log_bf_in = (lpo_in - lpo_ex) - (lp_in - lp_ex)
+                    bf_in_disp = jg.bf_display_value(
+                        safe_exp(log_bf_in), opts.bayesFactorType, log_bf10=log_bf_in
+                    )
+                elif math.isfinite(lpo_in):
+                    bf_in_disp = float("inf")
+                else:
+                    bf_in_disp = 0.0
+            else:
+                bf_in_disp = float("nan")
+            eff_rows.append(
+                sanitize_row(
+                    {
+                        "effect": _fmt_safe_term(tt),
+                        "p_incl": p_in,
+                        "p_excl": p_ex,
+                        "p_incl_data": po_in,
+                        "p_excl_data": po_ex,
+                        "bf_incl": bf_in_disp,
+                    }
+                )
+            )
+        bf_incl_lbl = {
+            "BF01": "BFₑₓcₗ",
+            "LogBF10": "log(BFᵢₙcₗ)",
+        }.get(opts.bayesFactorType, "BFᵢₙcₗ")
+        eff_fn = (
+            "Compares models that contain the effect to equivalent models stripped of the effect. "
+            "Higher-order interactions are excluded. Analysis suggested by Sebastiaan Mathôt."
+            if use_matched
+            else "Effects are computed across all models."
+        )
+        report.table(
+            "analysis_of_effects",
+            "Analysis of Effects",
+            columns=[
+                jasp.TableColumn(key="effect", label="Effects", type="string"),
+                jasp.TableColumn(key="p_incl", label="P(incl)", type="number"),
+                jasp.TableColumn(key="p_excl", label="P(excl)", type="number"),
+                jasp.TableColumn(key="p_incl_data", label="P(incl|data)", type="number"),
+                jasp.TableColumn(key="p_excl_data", label="P(excl|data)", type="number"),
+                jasp.TableColumn(key="bf_incl", label=bf_incl_lbl, type="number"),
+            ],
+            rows=eff_rows,
+            footnotes=[jasp.Footnote(id="fn_eff", text=eff_fn)],
+        )
+
+    # ── 3. Model-Averaged Posterior Summary, R², and Plots ──────────────────
+    need_bma = (
+        opts.posteriorEstimates
+        or opts.criTable
+        or opts.modelAveragedPosteriorPlot
+        or opts.rsqPlot
+        or opts.qqPlot
+    )
+    bma_post: dict[str, Any] | None = None
+    bma_per_model_posts: list[dict[str, Any]] = []
+    bma_weights = np.array([], dtype=np.float64)
+    if need_bma:
+        active = [m for m in sorted_models if math.isfinite(m["post_prob"]) and m["post_prob"] >= 1e-4][:20]
+        if not active:
+            active = sorted_models[:1]
+        bma_weights = np.array([max(float(m["post_prob"]), 0.0) for m in active], dtype=np.float64)
+        w_sum = float(np.sum(bma_weights))
+        bma_weights = bma_weights / w_sum if w_sum > 0.0 else np.full(len(active), 1.0 / len(active))
+        bma_per_model_posts = [
+            _posterior_sample_step(
+                y_arr,
+                fixed_dict,
+                random_dict,
+                cov_dict,
+                m["terms"],
+                eff_rscale_fixed,
+                eff_rscale_random,
+                eff_rscale_cont,
+                rscale_effects,
+                mcmc_iters_bma,
+                opts.credibleInterval,
+                eff_seed,
+                factor_levels=safe_factor_levels,
+            )
+            for m in active
+        ]
+        bma_post = _mix_model_posteriors(
+            bma_per_model_posts, bma_weights, opts.credibleInterval, eff_seed
+        )
+
+    ci_pct = int(round(opts.credibleInterval * 100))
+    if opts.posteriorEstimates and bma_post is not None:
+        ci_over = f"{ci_pct}% Credible Interval"
+        est_rows = []
+        for s in bma_post["summaries"]:
+            var_d, lvl = _split_safe_param(s["name"], s2o, display_map)
+            est_rows.append(
+                sanitize_row(
+                    {
+                        "variable": var_d,
+                        "level": lvl,
+                        "mean": s["mean"],
+                        "sd": s["sd"],
+                        "ci_lo": s["ci_lower"],
+                        "ci_hi": s["ci_upper"],
+                    }
+                )
+            )
+        report.table(
+            "model_averaged_posterior_summary",
+            "Model Averaged Posterior Summary",
+            columns=[
+                jasp.TableColumn(key="variable", label="Variable", type="string", combineAbove=True),
+                jasp.TableColumn(key="level", label="Level", type="string"),
+                jasp.TableColumn(key="mean", label="Mean", type="number"),
+                jasp.TableColumn(key="sd", label="SD", type="number"),
+                jasp.TableColumn(key="ci_lo", label="Lower", overtitle=ci_over, type="number"),
+                jasp.TableColumn(key="ci_hi", label="Upper", overtitle=ci_over, type="number"),
+            ],
+            rows=est_rows,
+        )
+
+    if opts.criTable and bma_post is not None:
+        ci_over = f"{ci_pct}% Credible Interval"
+        report.table(
+            "model_averaged_r2",
+            "Model Averaged R²",
+            columns=[
+                jasp.TableColumn(key="mean", label="Mean", type="number"),
+                jasp.TableColumn(key="ci_lo", label="Lower", overtitle=ci_over, type="number"),
+                jasp.TableColumn(key="ci_hi", label="Upper", overtitle=ci_over, type="number"),
+            ],
+            rows=[
+                sanitize_row(
+                    {
+                        "mean": bma_post["r_squared_mean"],
+                        "ci_lo": bma_post["r_squared_ci_lower"],
+                        "ci_hi": bma_post["r_squared_ci_upper"],
+                    }
+                )
+            ],
+        )
+
+    if opts.modelAveragedPosteriorPlot and bma_post is not None:
+        _emit_marginal_posterior_plots(
+            bma_post["summaries"],
+            s2o,
+            display_map,
+            opts.groupPosterior,
+            opts.credibleInterval,
+            "plots/model_averaged_posterior",
+            "Model Averaged Posterior",
+            report,
+        )
+
+    if opts.rsqPlot and bma_post is not None:
+        report.plot(
+            "plots/model_averaged_r2",
+            "Model Averaged Posterior R²",
+            _build_rsq_plot(bma_post, opts.credibleInterval),
+            width=460,
+            height=300,
+        )
+
+    if opts.qqPlot and bma_per_model_posts:
+        resid_qq, lo_qq, hi_qq = _compute_posterior_predictive_residuals(
+            y_arr,
+            fixed_dict,
+            random_dict,
+            cov_dict,
+            bma_per_model_posts,
+            bma_weights,
+            opts.credibleInterval,
+            eff_seed,
+        )
+        if float(np.std(resid_qq)) > 0.0:
+            with report.optional("plots/qq_residuals", title="Q-Q Plot of Residuals"):
+                jasp.check_limit(
+                    "observations",
+                    len(resid_qq),
+                    100_000,
+                    step_id="banova_qq_plot",
+                    title="Q-Q Plot of Residuals",
+                )
+                report.plot(
+                    "plots/qq_residuals",
+                    "Q-Q Plot of Residuals",
+                    qq_plot_with_cri(
+                        resid_qq,
+                        lower=lo_qq,
+                        upper=hi_qq,
+                        row_ids=rids_clean,
+                        y_label="Residuals",
+                        width=440,
+                        height=320,
+                    ),
+                    width=440,
+                    height=320,
+                )
+
+    # ── 4. Single Model Inference ───────────────────────────────────────────
+    need_single = (
+        opts.singleModelEstimates
+        or opts.singleModelCriTable
+        or opts.singleModelPosteriorPlot
+        or opts.singleModelQqPlot
+        or opts.singleModelRsqPlot
+    )
+    if need_single and opts.singleModelTerms:
+        sm_safe = [
+            [safe_map[c] for c in t if c in safe_map]
+            for t in opts.singleModelTerms
+        ]
+        sm_safe = [t for t in sm_safe if t]
+        dedup_sm: list[list[str]] = []
+        seen_sm: set[str] = set()
+        for t in [*nuisance_safe, *sm_safe]:
+            tk = term_key_canon(t)
+            if tk not in seen_sm:
+                seen_sm.add(tk)
+                dedup_sm.append(t)
+
+        sm_post: dict[str, Any] | None = None
+        if dedup_sm and (
+            opts.singleModelEstimates
+            or opts.singleModelCriTable
+            or opts.singleModelPosteriorPlot
+            or opts.singleModelRsqPlot
+            or opts.singleModelQqPlot
+        ):
+            sm_post = _posterior_sample_step(
+                y_arr,
+                fixed_dict,
+                random_dict,
+                cov_dict,
+                dedup_sm,
+                eff_rscale_fixed,
+                eff_rscale_random,
+                eff_rscale_cont,
+                rscale_effects,
+                mcmc_iters_smi,
+                opts.credibleInterval,
+                eff_seed,
+                factor_levels=safe_factor_levels,
+            )
+
+        if opts.singleModelEstimates and sm_post is not None:
+            ci_over = f"{ci_pct}% Credible Interval"
+            sm_rows = []
+            for s in sm_post["summaries"]:
+                var_d, lvl = _split_safe_param(s["name"], s2o, display_map)
+                sm_rows.append(
+                    sanitize_row(
+                        {
+                            "variable": var_d,
+                            "level": lvl,
+                            "mean": s["mean"],
+                            "sd": s["sd"],
+                            "ci_lo": s["ci_lower"],
+                            "ci_hi": s["ci_upper"],
+                        }
+                    )
+                )
+            report.table(
+                "single_model_posterior_summary",
+                "Single Model Posterior Summary",
+                columns=[
+                    jasp.TableColumn(key="variable", label="Variable", type="string", combineAbove=True),
+                    jasp.TableColumn(key="level", label="Level", type="string"),
+                    jasp.TableColumn(key="mean", label="Mean", type="number"),
+                    jasp.TableColumn(key="sd", label="SD", type="number"),
+                    jasp.TableColumn(key="ci_lo", label="Lower", overtitle=ci_over, type="number"),
+                    jasp.TableColumn(key="ci_hi", label="Upper", overtitle=ci_over, type="number"),
+                ],
+                rows=sm_rows,
+            )
+
+        if opts.singleModelCriTable and sm_post is not None:
+            ci_over = f"{ci_pct}% Credible Interval"
+            report.table(
+                "single_model_r2",
+                "Single Model R²",
+                columns=[
+                    jasp.TableColumn(key="mean", label="Mean", type="number"),
+                    jasp.TableColumn(key="ci_lo", label="Lower", overtitle=ci_over, type="number"),
+                    jasp.TableColumn(key="ci_hi", label="Upper", overtitle=ci_over, type="number"),
+                ],
+                rows=[
+                    sanitize_row(
+                        {
+                            "mean": sm_post["r_squared_mean"],
+                            "ci_lo": sm_post["r_squared_ci_lower"],
+                            "ci_hi": sm_post["r_squared_ci_upper"],
+                        }
+                    )
+                ],
+            )
+
+        if opts.singleModelPosteriorPlot and sm_post is not None:
+            _emit_marginal_posterior_plots(
+                sm_post["summaries"],
+                s2o,
+                display_map,
+                opts.singleModelGroupPosterior,
+                opts.credibleInterval,
+                "plots/single_model_posterior",
+                "Single Model Posterior",
+                report,
+            )
+
+        if opts.singleModelQqPlot and sm_post is not None:
+            resid_sm, lo_sm, hi_sm = _compute_posterior_predictive_residuals(
+                y_arr,
+                fixed_dict,
+                random_dict,
+                cov_dict,
+                [sm_post],
+                np.array([1.0], dtype=np.float64),
+                opts.credibleInterval,
+                eff_seed,
+            )
+            if float(np.std(resid_sm)) > 0.0:
+                with report.optional(
+                    "plots/single_model_qq", title="Single Model Q-Q Plot of Residuals"
+                ):
+                    jasp.check_limit(
+                        "observations",
+                        len(resid_sm),
+                        100_000,
+                        step_id="banova_single_qq_plot",
+                        title="Single Model Q-Q Plot of Residuals",
+                    )
+                    report.plot(
+                        "plots/single_model_qq",
+                        "Single Model Q-Q Plot of Residuals",
+                        qq_plot_with_cri(
+                            resid_sm,
+                            lower=lo_sm,
+                            upper=hi_sm,
+                            row_ids=rids_clean,
+                            y_label="Residuals",
+                            width=440,
+                            height=320,
+                        ),
+                        width=440,
+                        height=320,
+                    )
+
+        if opts.singleModelRsqPlot and sm_post is not None:
+            report.plot(
+                "plots/single_model_r2",
+                "Single Model Posterior R²",
+                _build_rsq_plot(sm_post, opts.credibleInterval),
+                width=460,
+                height=300,
+            )
+
+    # ── 5. Bayesian Post Hoc Comparisons ────────────────────────────────────
+    if opts.postHocTerms:
+        suffix_u = ",ᵤ" if opts.postHocNullControl else ""
+        ph_bf_label = (
+            f"log(BF₁₀{suffix_u})"
+            if opts.bayesFactorType == "LogBF10"
+            else (f"BF₀₁{suffix_u}" if opts.bayesFactorType == "BF01" else f"BF₁₀{suffix_u}")
+        )
+        for ph_t in opts.postHocTerms:
+            fname = ph_t[0]
+            if fname not in opts.fixedFactors:
+                continue
+            f_disp = display_map.get(fname, jg.decode_label(fname))
+            ph_raw = _bayes_posthoc_step(
+                y_arr,
+                df_clean.get_column(fname).cast(pl.String).to_list(),
+                opts.postHocNullControl,
+                levels=fac_levels.get(fname),
+            )
+            ph_rows: list[dict[str, Any]] = []
+            for r in ph_raw:
+                log_bf_d = (
+                    -float(r["log_bf10_uncorrected"])
+                    if opts.bayesFactorType == "BF01"
+                    else float(r["log_bf10_uncorrected"])
+                )
+                prior_odds_d = (
+                    (1.0 / float(r["prior_odds"]))
+                    if (opts.bayesFactorType == "BF01" and float(r["prior_odds"]) > 0.0)
+                    else float(r["prior_odds"])
+                )
+                post_odds_d = (
+                    safe_exp(math.log(prior_odds_d) + log_bf_d)
+                    if prior_odds_d > 0.0
+                    else float("nan")
+                )
+                ph_rows.append(
+                    sanitize_row(
+                        {
+                            "level_1": r["level_1"],
+                            "level_2": r["level_2"],
+                            "prior_odds": prior_odds_d,
+                            "post_odds": post_odds_d,
+                            "bf_u": jg.bf_display_value(
+                                r["bf10_uncorrected"],
+                                opts.bayesFactorType,
+                                log_bf10=r["log_bf10_uncorrected"],
+                            ),
+                            "error_pct": r["rel_error"] * 100.0,
+                        }
+                    )
+                )
+            ph_fn = (
+                [
+                    jasp.Footnote(
+                        id=f"fn_ph_{clean_slug(fname)}",
+                        text=(
+                            "The posterior odds have been corrected for multiple testing by fixing "
+                            "to 0.5 the prior probability that the null hypothesis holds across all "
+                            "comparisons (Westfall, Johnson, & Utts, 1997). Individual comparisons "
+                            "are based on the default t-test with a Cauchy (0, r = 1/√2) prior. "
+                            "The 'U' in the Bayes factor denotes that it is uncorrected."
+                        ),
+                    )
+                ]
+                if opts.postHocNullControl
+                else []
+            )
+            report.table(
+                f"post_hoc/{clean_slug(fname)}",
+                f"Post Hoc Comparisons \u2014 {f_disp}",
+                columns=[
+                    jasp.TableColumn(key="level_1", label="", type="string", combineAbove=True),
+                    jasp.TableColumn(key="level_2", label="", type="string"),
+                    jasp.TableColumn(key="prior_odds", label="Prior Odds", type="number"),
+                    jasp.TableColumn(key="post_odds", label="Posterior Odds", type="number"),
+                    jasp.TableColumn(key="bf_u", label=ph_bf_label, type="number"),
+                    jasp.TableColumn(key="error_pct", label="error %", type="number"),
+                ],
+                rows=ph_rows,
+                footnotes=ph_fn,
+            )
+
+    # ── 6. Descriptives Table ───────────────────────────────────────────────
+    if opts.descriptives and opts.fixedFactors:
+        d_raw = compute_grouped_descriptives(
+            y_arr,
+            df_clean,
+            opts.fixedFactors,
+            fac_levels,
+            ci_level=opts.credibleInterval,
+        )
+        ci_over = f"{ci_pct}% Credible Interval"
+        d_cols = [
+            jasp.TableColumn(
+                key=fn,
+                label=display_map.get(fn, jg.decode_label(fn)),
+                type="string",
+                combineAbove=(i < len(opts.fixedFactors) - 1),
+            )
+            for i, fn in enumerate(opts.fixedFactors)
+        ] + [
+            jasp.TableColumn(key="n", label="N", type="int"),
+            jasp.TableColumn(key="mean", label="Mean", type="number"),
+            jasp.TableColumn(key="sd", label="SD", type="number"),
+            jasp.TableColumn(key="se", label="SE", type="number"),
+            jasp.TableColumn(key="cv", label="Coefficient of variation", type="number"),
+            jasp.TableColumn(key="ci_lo", label="Lower", overtitle=ci_over, type="number"),
+            jasp.TableColumn(key="ci_hi", label="Upper", overtitle=ci_over, type="number"),
+        ]
+        dk = [c.key for c in d_cols]
+        report.table(
+            "descriptives",
+            f"Descriptives - {dep_disp}",
+            columns=d_cols,
+            rows=[sanitize_row({k: r.get(k) for k in dk}) for r in d_raw],
+        )
+
+    # ── 7. Common Plots (Descriptives, Bar, Raincloud) ──────────────────────
+    fac_df = df_clean.select(all_facs) if all_facs else pl.DataFrame()
+    emit_anova_common_plots(
+        report,
+        y_arr,
+        fac_df,
+        fac_levels,
+        rids_clean,
+        dep_disp,
+        display_map,
+        desc_x=opts.descriptivePlotHorizontalAxis,
+        desc_lines=opts.descriptivePlotSeparateLines,
+        desc_sep=opts.descriptivePlotSeparatePlot,
+        desc_ci=opts.descriptivePlotCi,
+        desc_err_type="ci",
+        desc_ci_lvl=opts.descriptivePlotCiLevel,
+        bar_x=opts.barPlotHorizontalAxis,
+        bar_sep=opts.barPlotSeparatePlots,
+        bar_err=opts.barPlotErrorBars,
+        bar_err_type=opts.barPlotErrorBarType,
+        bar_ci_lvl=opts.barPlotCiInterval,
+        bar_zero=opts.barPlotHorizontalZeroFix,
+        rc_x=opts.rainCloudHorizontalAxis,
+        rc_sep=opts.rainCloudSeparatePlots,
+        rc_horiz=opts.rainCloudHorizontalDisplay,
+        rc_y_label=opts.rainCloudYAxisLabel,
+        qq_plot=False,
+    )
+
+    return report
+
+
+@jasp.analysis("AnovaBayesian", options_model=BayesianAnovaOptions)
+def anova_bayesian(data: jasp.Dataset, opts: BayesianAnovaOptions) -> jasp.Report:
+    """Bayesian ANOVA powered by `jaspbayes_rs` and `jasp-graphs`."""
+    return _run_bayesian_anova_ancova(data, opts, is_ancova=False)
+
+
+@jasp.analysis("AncovaBayesian", options_model=BayesianAncovaOptions)
+def ancova_bayesian(data: jasp.Dataset, opts: BayesianAncovaOptions) -> jasp.Report:
+    """Bayesian ANCOVA powered by `jaspbayes_rs` and `jasp-graphs`."""
+    return _run_bayesian_anova_ancova(data, opts, is_ancova=True)
