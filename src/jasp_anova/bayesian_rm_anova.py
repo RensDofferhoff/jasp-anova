@@ -622,14 +622,13 @@ def _parse_model_label_terms(
         return list(nuisance_terms), True
     # Model labels from jaspbayes_rs join non-nuisance terms with " + " and interactions with ":"
     parts = [p.strip() for p in label.split("+") if p.strip()]
-    term_by_key = {":".join(t): t for t in all_terms}
+    term_by_fset = {frozenset(t): t for t in all_terms}
     found: list[list[str]] = list(nuisance_terms)
-    seen = {":".join(t) for t in found}
+    seen = {frozenset(t) for t in found}
     for p in parts:
-        t = term_by_key.get(p)
-        if t is None:
-            t = [x.strip() for x in p.split(":") if x.strip()]
-        k = ":".join(t)
+        raw_t = [x.strip() for x in p.split(":") if x.strip()]
+        t = term_by_fset.get(frozenset(raw_t), raw_t)
+        k = frozenset(t)
         if k not in seen:
             seen.add(k)
             found.append(t)
@@ -803,7 +802,7 @@ def _enumerate_model_space_with_marginality(
     return subsets
 
 
-@jasp.step
+@jasp.step(cache="always")
 def fit_bayesian_rm_anova(
     sub: jasp.DatasetView,
     rm_factors: list[RMFactorSpec],
@@ -811,17 +810,10 @@ def fit_bayesian_rm_anova(
     between_factors: list[str],
     covariates: list[str],
     model_terms: list[ModelTermSpec],
-    prior_spec_mode: str,
     rscale_fixed: float,
     rscale_random: float,
     rscale_cont: float,
-    custom_priors: list[CustomPriorItem],
-    model_prior: str,
-    beta_a: float,
-    beta_b: float,
-    wilson_lambda: float,
-    castillo_u: float,
-    bernoulli_p: float,
+    rscale_effects: dict[str, float] | None,
     integration_method: str,
     iterations: int,
     legacy_results: bool,
@@ -829,7 +821,11 @@ def fit_bayesian_rm_anova(
     enforce_random_slopes_marginality: bool,
     seed: int,
 ) -> AnovaFitResult:
-    """Compute Bayesian Repeated Measures ANOVA via zero-copy streaming `jaspbayes_rs` (O(1) in N)."""
+    """Compute Bayesian Repeated Measures ANOVA BFs via zero-copy streaming `jaspbayes_rs` (`cache="always"`).
+
+    Model-prior probability normalization is applied outside this step so changing
+    `modelPrior` or prior hyperparameters hits 100% cache on the Bayes factor evaluation.
+    """
     jb = _import_jaspbayes()
     wide_df, n_subjects = _prepare_wide_dataframe(
         sub, rm_factors, rm_cells, between_factors, covariates
@@ -879,44 +875,9 @@ def fit_bayesian_rm_anova(
         title="Model Comparison",
     )
 
-    cov_set = set(covariates)
-    if prior_spec_mode == "perTerm":
-        eff_rscale_fixed = 0.5
-        eff_rscale_random = 1.0
-        eff_rscale_cont = rscale_cont
-        rscale_effects: dict[str, float] | None = (
-            {
-                _term_key(item.components): float(item.scaleFixedEffects)
-                for item in custom_priors
-                if not any(c in cov_set for c in item.components)
-            }
-            if custom_priors
-            else {}
-        )
-    else:
-        eff_rscale_fixed = rscale_fixed
-        eff_rscale_random = rscale_random
-        eff_rscale_cont = rscale_cont
-        rscale_effects = None
-
-    p_tested = len(tested_terms)
-    rs_model_prior = "uniform"
-    rs_alpha = beta_a
-    rs_beta = beta_b
-    rs_p = bernoulli_p
-    if model_prior == "betaBinomial":
-        rs_model_prior = "betaBinomial"
-    elif model_prior == "Wilson":
-        rs_model_prior = "betaBinomial"
-        rs_alpha = 1.0
-        rs_beta = max(wilson_lambda * p_tested, 1e-6)
-    elif model_prior == "Castillo":
-        rs_model_prior = "betaBinomial"
-        rs_alpha = 1.0
-        rs_beta = max(float(p_tested) ** castillo_u, 1e-6)
-    elif model_prior == "Bernoulli":
-        rs_model_prior = "bernoulli"
-
+    eff_rscale_fixed = rscale_fixed
+    eff_rscale_random = rscale_random
+    eff_rscale_cont = rscale_cont
     rs_method = "laplace" if integration_method == "laplace" else "auto"
 
     # Fast path: single parallel Rust call `jaspbayes_rs.anova_bf_wide` (1-way RM or legacyResults=True).
@@ -943,10 +904,10 @@ def fit_bayesian_rm_anova(
             rscale_random=eff_rscale_random,
             rscale_cont=eff_rscale_cont,
             rscale_effects=rscale_effects,
-            model_prior=rs_model_prior,
-            prior_alpha=rs_alpha,
-            prior_beta=rs_beta,
-            prior_p=rs_p,
+            model_prior="uniform",
+            prior_alpha=1.0,
+            prior_beta=1.0,
+            prior_p=0.5,
             enforce_marginality=enforce_fixed_marginality,
             method=rs_method,
             iterations=iterations,
@@ -970,45 +931,28 @@ def fit_bayesian_rm_anova(
                 )
             )
 
-        if model_prior == "custom" and custom_priors:
-            nuis_keys = {_term_key(t) for t in all_nuisance}
-            custom_probs = _compute_model_prior_weights(
-                models,
-                tested_terms,
-                nuis_keys,
-                model_prior,
-                rs_alpha,
-                rs_beta,
-                rs_p,
-                custom_priors,
-                enforce_marginality=enforce_fixed_marginality,
+        eff_all = [
+            AnovaEffectRow(
+                effect=str(e["effect"]),
+                p_incl=float(e["p_incl"]),
+                p_excl=float(e["p_excl"]),
+                p_incl_data=float(e["p_incl_data"]),
+                p_excl_data=float(e["p_excl_data"]),
+                bf_incl=float(e["bf_incl"]),
             )
-            models, eff_all, eff_matched = _recompute_posteriors_and_effects(
-                models, tested_terms, nuis_keys, custom_prior_probs=custom_probs
+            for e in raw["effects_all_models"]
+        ]
+        eff_matched = [
+            AnovaEffectRow(
+                effect=str(e["effect"]),
+                p_incl=float(e["p_incl"]),
+                p_excl=float(e["p_excl"]),
+                p_incl_data=float(e["p_incl_data"]),
+                p_excl_data=float(e["p_excl_data"]),
+                bf_incl=float(e["bf_incl"]),
             )
-        else:
-            eff_all = [
-                AnovaEffectRow(
-                    effect=str(e["effect"]),
-                    p_incl=float(e["p_incl"]),
-                    p_excl=float(e["p_excl"]),
-                    p_incl_data=float(e["p_incl_data"]),
-                    p_excl_data=float(e["p_excl_data"]),
-                    bf_incl=float(e["bf_incl"]),
-                )
-                for e in raw["effects_all_models"]
-            ]
-            eff_matched = [
-                AnovaEffectRow(
-                    effect=str(e["effect"]),
-                    p_incl=float(e["p_incl"]),
-                    p_excl=float(e["p_excl"]),
-                    p_incl_data=float(e["p_incl_data"]),
-                    p_excl_data=float(e["p_excl_data"]),
-                    bf_incl=float(e["bf_incl"]),
-                )
-                for e in raw["effects_matched_models"]
-            ]
+            for e in raw["effects_matched_models"]
+        ]
 
         return AnovaFitResult(
             models=models,
@@ -1105,31 +1049,93 @@ def fit_bayesian_rm_anova(
             )
         )
 
-    # Prior weights for general path
-    nuis_keys = {_term_key(t) for t in [*base_nuisance, *random_slopes]}
-    prior_weights = _compute_model_prior_weights(
-        raw_models,
-        tested_terms,
-        nuis_keys,
-        model_prior,
-        rs_alpha,
-        rs_beta,
-        rs_p,
-        custom_priors,
-        enforce_marginality=enforce_fixed_marginality,
-    )
-    models, eff_all, eff_matched = _recompute_posteriors_and_effects(
-        raw_models, tested_terms, nuis_keys, custom_prior_probs=prior_weights
-    )
     return AnovaFitResult(
-        models=models,
-        effects_all=eff_all,
-        effects_matched=eff_matched,
+        models=raw_models,
+        effects_all=[],
+        effects_matched=[],
         nuisance_user=[SUBJECT_COL, *(_term_key(t) for t in nuisance_user)],
         nuisance_random_slopes=[_term_key(t) for t in random_slopes],
         n_subjects=n_subjects,
         n_obs=n_obs,
     )
+
+
+def _apply_rm_model_priors(
+    raw_fit: AnovaFitResult,
+    rm_factors: list[RMFactorSpec],
+    between_factors: list[str],
+    covariates: list[str],
+    model_terms: list[ModelTermSpec],
+    model_prior: str,
+    beta_a: float,
+    beta_b: float,
+    wilson_lambda: float,
+    castillo_u: float,
+    bernoulli_p: float,
+    custom_priors: list[CustomPriorItem],
+    enforce_fixed_marginality: bool,
+) -> AnovaFitResult:
+    """Apply model-prior weights and recompute P(M|data), BF_M, and inclusion BFs outside CAS."""
+    terms_effective = model_terms or _default_model_terms(rm_factors, between_factors, covariates)
+    tested_terms = [t.components for t in terms_effective if not t.isNuisance]
+    p_tested = len(tested_terms)
+    rs_alpha = beta_a
+    rs_beta = beta_b
+    if model_prior == "Wilson":
+        rs_alpha = 1.0
+        rs_beta = max(wilson_lambda * p_tested, 1e-6)
+    elif model_prior == "Castillo":
+        rs_alpha = 1.0
+        rs_beta = max(float(p_tested) ** castillo_u, 1e-6)
+    nuis_keys = set(raw_fit.nuisance_user) | set(raw_fit.nuisance_random_slopes)
+    prior_weights = _compute_model_prior_weights(
+        raw_fit.models,
+        tested_terms,
+        nuis_keys,
+        model_prior,
+        rs_alpha,
+        rs_beta,
+        bernoulli_p,
+        custom_priors,
+        enforce_marginality=enforce_fixed_marginality,
+    )
+    models, eff_all, eff_matched = _recompute_posteriors_and_effects(
+        raw_fit.models, tested_terms, nuis_keys, custom_prior_probs=prior_weights
+    )
+    return raw_fit.model_copy(
+        update={
+            "models": models,
+            "effects_all": eff_all,
+            "effects_matched": eff_matched,
+        }
+    )
+
+
+def _narrow_rm_view_if_complete(
+    data: jasp.Dataset,
+    sub_all: jasp.DatasetView,
+    rm_cells: list[str],
+    all_bs: list[str],
+    all_covs: list[str],
+    keep_bs: list[str],
+    keep_covs: list[str],
+) -> tuple[jasp.DatasetView, list[str], list[str]]:
+    """Narrow `DatasetView` to needed columns when dropped BS/covariate columns have no missing/infinite values."""
+    keep_set = set(keep_bs) | set(keep_covs)
+    dropped_bs = [c for c in all_bs if c not in keep_set]
+    dropped_covs = [c for c in all_covs if c not in keep_set]
+    if not dropped_bs and not dropped_covs:
+        return sub_all, all_bs, all_covs
+    try:
+        drop_df = data.select([*dropped_bs, *dropped_covs]).to_polars()
+        checks: list[pl.Expr] = [pl.col(c).is_null().any().alias(f"__n_{i}") for i, c in enumerate([*dropped_bs, *dropped_covs])]
+        checks.extend(pl.col(c).cast(pl.Float64).is_infinite().any().alias(f"__inf_{i}") for i, c in enumerate(dropped_covs))
+        checks.extend(pl.col(c).cast(pl.Float64).is_nan().any().alias(f"__nan_{i}") for i, c in enumerate(dropped_covs))
+        if not any(bool(x) for x in drop_df.select(checks).row(0)):
+            return data.select([*rm_cells, *keep_bs, *keep_covs]), keep_bs, keep_covs
+    except Exception:
+        pass
+    return sub_all, all_bs, all_covs
 
 
 def _compute_model_prior_weights(
@@ -2274,30 +2280,64 @@ def anova_repeated_measures_bayesian(
     mcmc_iters_bma = opts.samplesMCMC if opts.samplingMethodMCMC == "manual" else 10000
     mcmc_iters_smi = opts.samplesMCMC if opts.samplingMethodMCMC == "manual" else 1000
 
-    fit = fit_bayesian_rm_anova(
+    cov_set_fit = set(opts.covariates)
+    if opts.priorSpecificationMode == "perTerm":
+        fit_rscale_fixed = 0.5
+        fit_rscale_random = 1.0
+        fit_rscale_cont = opts.cauchyPriorScaleCovariates
+        fit_rscale_effects: dict[str, float] | None = (
+            dict(
+                sorted(
+                    (
+                        _term_key(item.components),
+                        float(item.scaleFixedEffects),
+                    )
+                    for item in opts.customPriorSpecification
+                    if not any(c in cov_set_fit for c in item.components)
+                )
+            )
+            if opts.customPriorSpecification
+            else {}
+        )
+    else:
+        fit_rscale_fixed = opts.cauchyPriorScaleFixedEffects
+        fit_rscale_random = opts.cauchyPriorScaleRandomEffects
+        fit_rscale_cont = opts.cauchyPriorScaleCovariates
+        fit_rscale_effects = None
+    eff_bf_iters = 10000 if opts.integrationMethod == "laplace" else num_acc_iters
+
+    raw_fit = fit_bayesian_rm_anova(
         sub,
         opts.repeatedMeasuresFactors,
         opts.repeatedMeasuresCells,
         opts.betweenSubjectFactors,
         opts.covariates,
         opts.modelTerms,
-        opts.priorSpecificationMode,
-        opts.cauchyPriorScaleFixedEffects,
-        opts.cauchyPriorScaleRandomEffects,
-        opts.cauchyPriorScaleCovariates,
-        opts.customPriorSpecification,
+        fit_rscale_fixed,
+        fit_rscale_random,
+        fit_rscale_cont,
+        fit_rscale_effects,
+        opts.integrationMethod,
+        eff_bf_iters,
+        opts.legacyResults,
+        opts.enforcePrincipleOfMarginalityFixedEffects,
+        opts.enforcePrincipleOfMarginalityRandomSlopes,
+        eff_seed,
+    )
+    fit = _apply_rm_model_priors(
+        raw_fit,
+        opts.repeatedMeasuresFactors,
+        opts.betweenSubjectFactors,
+        opts.covariates,
+        opts.modelTerms,
         opts.modelPrior,
         opts.betaBinomialParameterA,
         opts.betaBinomialParameterB,
         opts.wilsonParameterLambda,
         opts.castilloParameterU,
         opts.bernoulliParameter,
-        opts.integrationMethod,
-        num_acc_iters,
-        opts.legacyResults,
+        opts.customPriorSpecification,
         opts.enforcePrincipleOfMarginalityFixedEffects,
-        opts.enforcePrincipleOfMarginalityRandomSlopes,
-        eff_seed,
     )
 
     # ── 1. Model Comparison Table ───────────────────────────────────────────
@@ -2632,17 +2672,35 @@ def anova_repeated_measures_bayesian(
             or opts.singleModelPosteriorPlot
             or opts.singleModelRsqPlot
         ):
-            sm_post = sample_single_model_posterior(
+            sm_used_vars = {c for t in dedup_sm for c in t}
+            sm_keep_bs = [bf for bf in opts.betweenSubjectFactors if bf in sm_used_vars]
+            sm_keep_covs = [cv for cv in opts.covariates if cv in sm_used_vars]
+            sm_sub, sm_bs, sm_covs = _narrow_rm_view_if_complete(
+                data,
                 sub,
-                opts.repeatedMeasuresFactors,
                 opts.repeatedMeasuresCells,
                 opts.betweenSubjectFactors,
                 opts.covariates,
+                sm_keep_bs,
+                sm_keep_covs,
+            )
+            sm_term_keys = {_term_key(t) for t in dedup_sm}
+            sm_rscale_effects = (
+                {k: v for k, v in sorted(rscale_effects.items()) if k in sm_term_keys}
+                if rscale_effects is not None
+                else None
+            )
+            sm_post = sample_single_model_posterior(
+                sm_sub,
+                opts.repeatedMeasuresFactors,
+                opts.repeatedMeasuresCells,
+                sm_bs,
+                sm_covs,
                 dedup_sm,
                 post_rscale_fixed,
                 post_rscale_random,
                 post_rscale_cont,
-                rscale_effects,
+                sm_rscale_effects,
                 mcmc_iters_smi,
                 opts.credibleInterval,
                 eff_seed,
@@ -2758,12 +2816,22 @@ def anova_repeated_measures_bayesian(
                 f"post_hoc/{factor_name}",
                 title=f"Post Hoc Comparisons — {jg.decode_label(factor_name)}",
             ):
-                ph_rows_raw = compute_rm_post_hoc(
+                ph_keep_bs = [factor_name] if factor_name in opts.betweenSubjectFactors else []
+                ph_sub, ph_bs, ph_covs = _narrow_rm_view_if_complete(
+                    data,
                     sub,
-                    opts.repeatedMeasuresFactors,
                     opts.repeatedMeasuresCells,
                     opts.betweenSubjectFactors,
                     opts.covariates,
+                    ph_keep_bs,
+                    [],
+                )
+                ph_rows_raw = compute_rm_post_hoc(
+                    ph_sub,
+                    opts.repeatedMeasuresFactors,
+                    opts.repeatedMeasuresCells,
+                    ph_bs,
+                    ph_covs,
                     factor_name,
                     opts.postHocNullControl,
                 )

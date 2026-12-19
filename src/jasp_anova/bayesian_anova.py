@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import math
 from typing import Any, Literal
 
@@ -347,7 +348,68 @@ def _compute_prior_probs(
 # ── Per-Model & Posterior CAS-Cached Steps ───────────────────────────────────
 
 
-@jasp.step(cache="auto")
+def _det_safe_id(prefix: str, col: str, used: set[str]) -> str:
+    digest = hashlib.blake2b(col.encode("utf-8"), digest_size=4).hexdigest()
+    cand = f"{prefix}_{digest}"
+    suffix = 1
+    while cand in used:
+        cand = f"{prefix}_{digest}_{suffix}"
+        suffix += 1
+    used.add(cand)
+    return cand
+
+
+def _canon_model_terms(terms: list[list[str]]) -> list[list[str]]:
+    seen: set[tuple[str, ...]] = set()
+    out: list[list[str]] = []
+    for t in terms:
+        ct = sorted(t)
+        key = tuple(ct)
+        if ct and key not in seen:
+            seen.add(key)
+            out.append(ct)
+    out.sort(key=lambda c: (len(c), c))
+    return out
+
+
+def _slice_model_inputs(
+    fixed_dict: dict[str, list[str]],
+    random_dict: dict[str, list[str]],
+    cov_dict: dict[str, list[float]],
+    safe_factor_levels: dict[str, list[str]],
+    terms: list[list[str]],
+    rscale_fixed: float,
+    rscale_random: float,
+    rscale_cont: float,
+    rscale_effects: dict[str, float] | None,
+) -> tuple[
+    list[list[str]],
+    dict[str, list[str]],
+    dict[str, list[str]],
+    dict[str, list[float]],
+    dict[str, list[str]],
+    float,
+    float,
+    float,
+    dict[str, float] | None,
+]:
+    c_terms = _canon_model_terms(terms)
+    used_vars = {c for t in c_terms for c in t}
+    f_sub = {k: v for k, v in sorted(fixed_dict.items()) if k in used_vars}
+    r_sub = {k: v for k, v in sorted(random_dict.items()) if k in used_vars}
+    c_sub = {k: v for k, v in sorted(cov_dict.items()) if k in used_vars}
+    lv_sub = {k: v for k, v in sorted(safe_factor_levels.items()) if k in used_vars}
+    used_keys = {term_key(t) for t in c_terms}
+    rs_eff_sub: dict[str, float] | None = None
+    if rscale_effects is not None:
+        rs_eff_sub = {k: v for k, v in sorted(rscale_effects.items()) if k in used_keys}
+    eff_rf = float(rscale_fixed) if f_sub else 0.5
+    eff_rr = float(rscale_random) if r_sub else 1.0
+    eff_rc = float(rscale_cont) if c_sub else 0.354
+    return c_terms, f_sub, r_sub, c_sub, lv_sub, eff_rf, eff_rr, eff_rc, rs_eff_sub
+
+
+@jasp.step(cache="always")
 def _single_model_bf_step(
     y: np.ndarray,
     fixed_factors: dict[str, list[str]],
@@ -363,21 +425,15 @@ def _single_model_bf_step(
     seed: int,
     factor_levels: dict[str, list[str]] | None = None,
 ) -> dict[str, float]:
-    """Evaluate a single linear model Bayes factor via `jaspbayes_rs.lm_bf` (per-model CAS hit!)."""
+    """Evaluate a single linear model Bayes factor via `jaspbayes_rs.lm_bf` (`cache="always"`)."""
     if not terms:
         return {"log_bf10": 0.0, "bf10": 1.0, "rel_error": 0.0}
     jb = _import_jaspbayes()
-    used_vars = {c for t in terms for c in t}
-    used_levels = (
-        {k: v for k, v in factor_levels.items() if k in used_vars}
-        if factor_levels
-        else None
-    )
     res = jb.lm_bf(
         y=y.tolist(),
-        fixed_factors={k: v for k, v in fixed_factors.items() if k in used_vars},
-        random_factors={k: v for k, v in random_factors.items() if k in used_vars},
-        covariates={k: v for k, v in covariates.items() if k in used_vars},
+        fixed_factors=fixed_factors,
+        random_factors=random_factors,
+        covariates=covariates,
         terms=terms,
         rscale_fixed=rscale_fixed,
         rscale_random=rscale_random,
@@ -386,7 +442,7 @@ def _single_model_bf_step(
         method=method,
         iterations=iterations,
         seed=seed,
-        factor_levels=used_levels,
+        factor_levels=factor_levels,
     )
     return {
         "log_bf10": float(res["log_bf10"]),
@@ -395,7 +451,7 @@ def _single_model_bf_step(
     }
 
 
-@jasp.step(cache="auto")
+@jasp.step(cache="always")
 def _posterior_sample_step(
     y: np.ndarray,
     fixed_factors: dict[str, list[str]],
@@ -411,19 +467,13 @@ def _posterior_sample_step(
     seed: int,
     factor_levels: dict[str, list[str]] | None = None,
 ) -> dict[str, Any]:
-    """Gibbs posterior sampling for a single JZS linear model via `jaspbayes_rs.sample_posterior`."""
+    """Gibbs posterior sampling for a single JZS linear model via `jaspbayes_rs.sample_posterior` (`cache="always"`)."""
     jb = _import_jaspbayes()
-    used_vars = {c for t in terms for c in t}
-    used_levels = (
-        {k: v for k, v in factor_levels.items() if k in used_vars}
-        if factor_levels
-        else None
-    )
     post = jb.sample_posterior(
         y=y.tolist(),
-        fixed_factors={k: v for k, v in fixed_factors.items() if k in used_vars},
-        random_factors={k: v for k, v in random_factors.items() if k in used_vars},
-        covariates={k: v for k, v in covariates.items() if k in used_vars},
+        fixed_factors=fixed_factors,
+        random_factors=random_factors,
+        covariates=covariates,
         terms=terms,
         rscale_fixed=rscale_fixed,
         rscale_random=rscale_random,
@@ -433,7 +483,7 @@ def _posterior_sample_step(
         n_chains=4,
         ci_level=ci_level,
         seed=seed,
-        factor_levels=used_levels,
+        factor_levels=factor_levels,
     )
     z_crit = float(stats.norm.ppf(1.0 - (1.0 - ci_level) / 2.0))
     r2_lo = float(post["r_squared_ci_lower"])
@@ -602,28 +652,78 @@ def _mix_model_posteriors(
     }
 
 
-def _split_safe_param(name: str, s2o: dict[str, str], display_map: dict[str, str]) -> tuple[str, str]:
+def _parse_safe_param_parts(
+    name: str,
+    var_order: dict[str, int] | None = None,
+    term_comp_order: dict[frozenset[str], list[str]] | None = None,
+) -> list[tuple[str, str]]:
+    if name == "mu":
+        return []
+    parts: list[tuple[str, str]] = []
+    for seg in name.split(":"):
+        if "-" in seg:
+            s_id, lv = seg.split("-", 1)
+            parts.append((s_id, lv))
+        else:
+            parts.append((seg, ""))
+    if len(parts) > 1:
+        if term_comp_order is not None:
+            preferred = term_comp_order.get(frozenset(p[0] for p in parts))
+            if preferred is not None:
+                pref_idx = {sid: i for i, sid in enumerate(preferred)}
+                parts.sort(key=lambda p: pref_idx.get(p[0], 9999))
+                return parts
+        if var_order is not None:
+            parts.sort(key=lambda p: var_order.get(p[0], 9999))
+    return parts
+
+
+def _order_summaries_for_display(
+    summaries: list[dict[str, Any]],
+    var_order: dict[str, int],
+    safe_factor_levels: dict[str, list[str]],
+    term_comp_order: dict[frozenset[str], list[str]] | None = None,
+) -> list[dict[str, Any]]:
+    lvl_idx_map = {
+        sid: {lv: i for i, lv in enumerate(lvls)}
+        for sid, lvls in safe_factor_levels.items()
+    }
+
+    def _key(item: tuple[int, dict[str, Any]]) -> tuple[Any, ...]:
+        orig_idx, s = item
+        nm = str(s.get("name", ""))
+        if nm == "mu":
+            return (0, (), (), orig_idx)
+        parts = _parse_safe_param_parts(nm, var_order, term_comp_order)
+        v_ord = tuple(var_order.get(sid, 9999) for sid, _ in parts)
+        l_ord = tuple(lvl_idx_map.get(sid, {}).get(lv, 9999) for sid, lv in parts)
+        return (len(parts), v_ord, l_ord, orig_idx)
+
+    return [s for _, s in sorted(enumerate(summaries), key=_key)]
+
+
+def _split_safe_param(
+    name: str,
+    s2o: dict[str, str],
+    display_map: dict[str, str],
+    var_order: dict[str, int] | None = None,
+    term_comp_order: dict[frozenset[str], list[str]] | None = None,
+) -> tuple[str, str]:
     if name == "mu":
         return ("Intercept", "")
-    if ":" in name:
+    parts = _parse_safe_param_parts(name, var_order, term_comp_order)
+    if len(parts) > 1:
         vars_p: list[str] = []
         lvls_p: list[str] = []
-        for seg in name.split(":"):
-            if "-" in seg:
-                s_id, lv = seg.split("-", 1)
-                orig = s2o.get(s_id, s_id)
-                vars_p.append(display_map.get(orig, jg.decode_label(orig)))
+        for s_id, lv in parts:
+            orig = s2o.get(s_id, s_id)
+            vars_p.append(display_map.get(orig, jg.decode_label(orig)))
+            if lv != "":
                 lvls_p.append(lv)
-            else:
-                orig = s2o.get(seg, seg)
-                vars_p.append(display_map.get(orig, jg.decode_label(orig)))
         return (INTERACTION_SEP.join(vars_p), " & ".join(lvls_p))
-    if "-" in name:
-        s_id, lv = name.split("-", 1)
-        orig = s2o.get(s_id, s_id)
-        return (display_map.get(orig, jg.decode_label(orig)), lv)
-    orig = s2o.get(name, name)
-    return (display_map.get(orig, jg.decode_label(orig)), "")
+    s_id, lv = parts[0]
+    orig = s2o.get(s_id, s_id)
+    return (display_map.get(orig, jg.decode_label(orig)), lv)
 
 
 def _mix_norm_density(grid: np.ndarray, s: dict[str, Any]) -> np.ndarray:
@@ -646,10 +746,14 @@ def _emit_marginal_posterior_plots(
     prefix: str,
     title_prefix: str,
     report: jasp.Report,
+    var_order: dict[str, int] | None = None,
+    term_comp_order: dict[frozenset[str], list[str]] | None = None,
 ) -> None:
     by_var: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for s in summaries:
-        var_disp, lvl = _split_safe_param(s["name"], s2o, display_map)
+        var_disp, lvl = _split_safe_param(
+            s["name"], s2o, display_map, var_order=var_order, term_comp_order=term_comp_order
+        )
         by_var.setdefault(var_disp, []).append((lvl or var_disp, s))
 
     ci_pct = int(round(ci_level * 100))
@@ -980,22 +1084,30 @@ def _run_bayesian_anova_ancova(
                 f"Factor '{display_map.get(fv, fv)}' must have at least 2 observed levels."
             )
 
-    # Map original column names to clean syntactic safe identifiers (`F0..`, `R0..`, `C0..`)
+    # Map original column names to deterministic order-independent safe identifiers (`F_<hash>`, `R_<hash>`, `C_<hash>`)
     safe_map: dict[str, str] = {}
     s2o: dict[str, str] = {}
-    for idx, f in enumerate(opts.fixedFactors):
-        sid = f"F{idx}"
-        safe_map[f] = sid
-        s2o[sid] = f
-    for idx, r in enumerate(opts.randomFactors):
+    used_sids: set[str] = set()
+    for f in sorted(opts.fixedFactors):
+        if f not in safe_map:
+            sid = _det_safe_id("F", f, used_sids)
+            safe_map[f] = sid
+            s2o[sid] = f
+    for r in sorted(opts.randomFactors):
         if r not in safe_map:
-            sid = f"R{idx}"
+            sid = _det_safe_id("R", r, used_sids)
             safe_map[r] = sid
             s2o[sid] = r
-    for idx, c in enumerate(covs):
-        sid = f"C{idx}"
-        safe_map[c] = sid
-        s2o[sid] = c
+    for c in sorted(covs):
+        if c not in safe_map:
+            sid = _det_safe_id("C", c, used_sids)
+            safe_map[c] = sid
+            s2o[sid] = c
+    var_order: dict[str, int] = {
+        safe_map[v]: idx
+        for idx, v in enumerate([*opts.fixedFactors, *opts.randomFactors, *covs])
+        if v in safe_map
+    }
 
     y_arr = np.asarray(
         df_clean.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64
@@ -1020,10 +1132,13 @@ def _run_bayesian_anova_ancova(
 
     tested_safe: list[list[str]] = []
     nuisance_safe: list[list[str]] = []
+    term_comp_order: dict[frozenset[str], list[str]] = {}
     for t in terms_parsed:
         st = [safe_map[c] for c in t.components if c in safe_map]
         if not st:
             continue
+        if len(st) > 1:
+            term_comp_order.setdefault(frozenset(st), list(st))
         if t.isNuisance:
             nuisance_safe.append(st)
         else:
@@ -1073,26 +1188,38 @@ def _run_bayesian_anova_ancova(
         eff_rscale_cont = opts.cauchyPriorScaleCovariates if is_ancova else 0.354
         rscale_effects = None
 
-    # Evaluate each model via its own CAS-cached step!
+    # Evaluate each model via its own CAS-cached step with sliced dicts!
     raw_bfs: list[dict[str, float]] = []
     model_term_lists: list[list[list[str]]] = []
+    eff_bf_iters = 10000 if rs_method == "laplace" else num_acc_iters
     for chosen in subsets:
         m_terms = [*nuisance_safe, *chosen]
         model_term_lists.append(m_terms)
-        res_m = _single_model_bf_step(
-            y_arr,
+        c_terms, f_sub, r_sub, c_sub, lv_sub, eff_rf, eff_rr, eff_rc, rs_eff_sub = _slice_model_inputs(
             fixed_dict,
             random_dict,
             cov_dict,
+            safe_factor_levels,
             m_terms,
             eff_rscale_fixed,
             eff_rscale_random,
             eff_rscale_cont,
             rscale_effects,
+        )
+        res_m = _single_model_bf_step(
+            y_arr,
+            f_sub,
+            r_sub,
+            c_sub,
+            c_terms,
+            eff_rf,
+            eff_rr,
+            eff_rc,
+            rs_eff_sub,
             rs_method,
-            num_acc_iters,
+            eff_bf_iters,
             eff_seed,
-            factor_levels=safe_factor_levels,
+            factor_levels=lv_sub,
         )
         raw_bfs.append(res_m)
 
@@ -1345,34 +1472,55 @@ def _run_bayesian_anova_ancova(
         bma_weights = np.array([max(float(m["post_prob"]), 0.0) for m in active], dtype=np.float64)
         w_sum = float(np.sum(bma_weights))
         bma_weights = bma_weights / w_sum if w_sum > 0.0 else np.full(len(active), 1.0 / len(active))
-        bma_per_model_posts = [
-            _posterior_sample_step(
-                y_arr,
+        bma_per_model_posts = []
+        for m in active:
+            c_terms, f_sub, r_sub, c_sub, lv_sub, eff_rf, eff_rr, eff_rc, rs_eff_sub = _slice_model_inputs(
                 fixed_dict,
                 random_dict,
                 cov_dict,
+                safe_factor_levels,
                 m["terms"],
                 eff_rscale_fixed,
                 eff_rscale_random,
                 eff_rscale_cont,
                 rscale_effects,
-                mcmc_iters_bma,
-                opts.credibleInterval,
-                eff_seed,
-                factor_levels=safe_factor_levels,
             )
-            for m in active
-        ]
+            bma_per_model_posts.append(
+                _posterior_sample_step(
+                    y_arr,
+                    f_sub,
+                    r_sub,
+                    c_sub,
+                    c_terms,
+                    eff_rf,
+                    eff_rr,
+                    eff_rc,
+                    rs_eff_sub,
+                    mcmc_iters_bma,
+                    opts.credibleInterval,
+                    eff_seed,
+                    factor_levels=lv_sub,
+                )
+            )
         bma_post = _mix_model_posteriors(
             bma_per_model_posts, bma_weights, opts.credibleInterval, eff_seed
         )
 
+    bma_summaries_disp = (
+        _order_summaries_for_display(
+            bma_post["summaries"], var_order, safe_factor_levels, term_comp_order=term_comp_order
+        )
+        if bma_post is not None
+        else []
+    )
     ci_pct = int(round(opts.credibleInterval * 100))
     if opts.posteriorEstimates and bma_post is not None:
         ci_over = f"{ci_pct}% Credible Interval"
         est_rows = []
-        for s in bma_post["summaries"]:
-            var_d, lvl = _split_safe_param(s["name"], s2o, display_map)
+        for s in bma_summaries_disp:
+            var_d, lvl = _split_safe_param(
+                s["name"], s2o, display_map, var_order=var_order, term_comp_order=term_comp_order
+            )
             est_rows.append(
                 sanitize_row(
                     {
@@ -1422,7 +1570,7 @@ def _run_bayesian_anova_ancova(
 
     if opts.modelAveragedPosteriorPlot and bma_post is not None:
         _emit_marginal_posterior_plots(
-            bma_post["summaries"],
+            bma_summaries_disp,
             s2o,
             display_map,
             opts.groupPosterior,
@@ -1430,6 +1578,8 @@ def _run_bayesian_anova_ancova(
             "plots/model_averaged_posterior",
             "Model Averaged Posterior",
             report,
+            var_order=var_order,
+            term_comp_order=term_comp_order,
         )
 
     if opts.rsqPlot and bma_post is not None:
@@ -1509,27 +1659,47 @@ def _run_bayesian_anova_ancova(
             or opts.singleModelRsqPlot
             or opts.singleModelQqPlot
         ):
-            sm_post = _posterior_sample_step(
-                y_arr,
+            c_terms, f_sub, r_sub, c_sub, lv_sub, eff_rf, eff_rr, eff_rc, rs_eff_sub = _slice_model_inputs(
                 fixed_dict,
                 random_dict,
                 cov_dict,
+                safe_factor_levels,
                 dedup_sm,
                 eff_rscale_fixed,
                 eff_rscale_random,
                 eff_rscale_cont,
                 rscale_effects,
+            )
+            sm_post = _posterior_sample_step(
+                y_arr,
+                f_sub,
+                r_sub,
+                c_sub,
+                c_terms,
+                eff_rf,
+                eff_rr,
+                eff_rc,
+                rs_eff_sub,
                 mcmc_iters_smi,
                 opts.credibleInterval,
                 eff_seed,
-                factor_levels=safe_factor_levels,
+                factor_levels=lv_sub,
             )
 
+        sm_summaries_disp = (
+            _order_summaries_for_display(
+                sm_post["summaries"], var_order, safe_factor_levels, term_comp_order=term_comp_order
+            )
+            if sm_post is not None
+            else []
+        )
         if opts.singleModelEstimates and sm_post is not None:
             ci_over = f"{ci_pct}% Credible Interval"
             sm_rows = []
-            for s in sm_post["summaries"]:
-                var_d, lvl = _split_safe_param(s["name"], s2o, display_map)
+            for s in sm_summaries_disp:
+                var_d, lvl = _split_safe_param(
+                    s["name"], s2o, display_map, var_order=var_order, term_comp_order=term_comp_order
+                )
                 sm_rows.append(
                     sanitize_row(
                         {
@@ -1579,7 +1749,7 @@ def _run_bayesian_anova_ancova(
 
         if opts.singleModelPosteriorPlot and sm_post is not None:
             _emit_marginal_posterior_plots(
-                sm_post["summaries"],
+                sm_summaries_disp,
                 s2o,
                 display_map,
                 opts.singleModelGroupPosterior,
@@ -1587,6 +1757,8 @@ def _run_bayesian_anova_ancova(
                 "plots/single_model_posterior",
                 "Single Model Posterior",
                 report,
+                var_order=var_order,
+                term_comp_order=term_comp_order,
             )
 
         if opts.singleModelQqPlot and sm_post is not None:

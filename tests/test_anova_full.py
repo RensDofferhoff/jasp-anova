@@ -456,6 +456,192 @@ def test_layer2_cas_cache_hits_classical_and_bayesian(tmp_path: Path) -> None:
     assert b_warm.stats.misses_persisted == 0
 
 
+def test_step_boundary_cas_invariants(tmp_path: Path) -> None:
+    ds = _debug_dataset(tmp_path)
+    cas = LocalDiskCas(tmp_path / "cas_boundaries")
+
+    # 1. Classical ANOVA: reorder postHoc/MM/KW + toggle CI/correction/Levene hits cache
+    a1 = {
+        "dependent": "contNormal",
+        "fixedFactors": ["facExperim", "facGender"],
+        "postHocTerms": ["facExperim", "facGender"],
+        "marginalMeanTerms": ["facExperim", "facGender"],
+        "kruskalWallisFactors": ["facExperim", "facGender"],
+        "contrasts": [{"variable": "facExperim", "contrast": "simple"}],
+        "homogeneityTests": False,
+        "postHocCiLevel": 0.95,
+        "contrastCiLevel": 0.95,
+        "marginalMeanCiCorrection": "none",
+    }
+    ra1 = jasp.run_analysis(anova, ds, a1, cache=cas, cas_threshold_ms=0)
+    assert ra1.stats.misses_persisted >= 6
+
+    ra2 = jasp.run_analysis(
+        anova,
+        ds,
+        {
+            **a1,
+            "postHocTerms": ["facGender", "facExperim"],
+            "marginalMeanTerms": ["facGender", "facExperim"],
+            "kruskalWallisFactors": ["facGender", "facExperim"],
+            "postHocCiLevel": 0.90,
+            "contrastCiLevel": 0.90,
+            "marginalMeanCiCorrection": "bonferroni",
+        },
+        cache=cas,
+        cas_threshold_ms=0,
+    )
+    assert ra2.stats.misses_persisted == 0
+    assert ra2.stats.hits >= 6
+
+    # Adding Levene only computes the Levene step (core stays cached)
+    ra3 = jasp.run_analysis(anova, ds, {**a1, "homogeneityTests": True}, cache=cas, cas_threshold_ms=0)
+    assert ra3.stats.hits >= 6
+    assert ra3.stats.misses_persisted == 1
+
+    # Adding one new postHoc interaction term recomputes only that term
+    ra4 = jasp.run_analysis(
+        anova,
+        ds,
+        {**a1, "homogeneityTests": True, "postHocTerms": ["facExperim", "facGender", ["facExperim", "facGender"]]},
+        cache=cas,
+        cas_threshold_ms=0,
+    )
+    assert ra4.stats.hits >= 7
+    assert ra4.stats.misses_persisted == 1
+
+    # 2. RM ANOVA: no nested @jasp.step inside bootstrap loop + reorder/CI/Levene hits cache
+    rm1 = {
+        "repeatedMeasuresFactors": [{"name": "RM", "levels": ["L1", "L2"]}],
+        "repeatedMeasuresCells": ["contNormal", "contGamma"],
+        "betweenSubjectFactors": ["facExperim", "facGender"],
+        "marginalMeanTerms": ["RM", "facGender"],
+        "marginalMeanBootstrap": True,
+        "marginalMeanBootstrapSamples": 10,
+        "postHocTerms": ["RM", "facGender"],
+        "simpleMainEffectFactor": "RM",
+        "simpleMainEffectModeratorFactorOne": "facGender",
+        "homogeneityTests": False,
+    }
+    rrm1 = jasp.run_analysis(anova_repeated_measures, ds, rm1, cache=cas, cas_threshold_ms=0)
+    # Only core + boot + 2 mm + 2 ph + 1 simple_effects = 7 steps (NOT 10+ nested bootstrap core calls!)
+    assert rrm1.stats.misses_persisted == 7
+
+    rrm2 = jasp.run_analysis(
+        anova_repeated_measures,
+        ds,
+        {
+            **rm1,
+            "marginalMeanTerms": ["facGender", "RM"],
+            "postHocTerms": ["facGender", "RM"],
+            "marginalMeanCiCorrection": "bonferroni",
+            "postHocCiLevel": 0.90,
+        },
+        cache=cas,
+        cas_threshold_ms=0,
+    )
+    assert rrm2.stats.misses_persisted == 0
+    assert rrm2.stats.hits == 7
+
+    rrm3 = jasp.run_analysis(
+        anova_repeated_measures,
+        ds,
+        {**rm1, "homogeneityTests": True},
+        cache=cas,
+        cas_threshold_ms=0,
+    )
+    assert rrm3.stats.hits == 7
+    assert rrm3.stats.misses_persisted == 1  # only _rm_levene_step
+
+    # 3. MANOVA: toggling Box's M and Shapiro-Wilk reuses cached fit
+    mv1 = {
+        "dependent": ["contNormal", "contGamma"],
+        "fixedFactors": ["facExperim"],
+        "boxMTest": False,
+        "shapiroTest": False,
+    }
+    rmv1 = jasp.run_analysis(manova, ds, mv1, cache=cas, cas_threshold_ms=0)
+    assert rmv1.stats.misses_persisted == 1
+    rmv2 = jasp.run_analysis(manova, ds, {**mv1, "boxMTest": True, "shapiroTest": True}, cache=cas, cas_threshold_ms=0)
+    assert rmv2.stats.hits == 1
+    assert rmv2.stats.misses_persisted == 2
+
+    # 4. Order Restrictions: rename/reorder/display flags hit cache on models & bootstrap
+    or1 = {
+        "dependent": "contNormal",
+        "fixedFactors": ["facFive"],
+        "restrictedModels": [
+            {"name": "Model 1", "syntax": "facFive1 > facFive2", "summary": True, "marginalMean": False},
+            {"name": "Model 2", "syntax": "facFive2 > facFive3", "summary": False, "marginalMean": False},
+        ],
+        "restrictedModelComparison": "unconstrained",
+        "restrictedModelComparisonReference": "Model 1",
+    }
+    ror1 = jasp.run_analysis(anova, ds, or1, cache=cas, cas_threshold_ms=0)
+    assert ror1.stats.misses_persisted >= 4
+    ror2 = jasp.run_analysis(
+        anova,
+        ds,
+        {
+            **or1,
+            "restrictedModels": [
+                {"name": "H2_renamed", "syntax": "facFive2 > facFive3", "summary": True, "marginalMean": False},
+                {"name": "H1_renamed", "syntax": "facFive1 > facFive2", "summary": False, "marginalMean": False},
+            ],
+            "restrictedModelComparison": "none",
+            "restrictedModelComparisonReference": "H2_renamed",
+        },
+        cache=cas,
+        cas_threshold_ms=0,
+    )
+    assert ror2.stats.misses_persisted == 0
+    assert ror2.stats.hits >= 4
+
+    # 5. Bayesian ANOVA: reordering fixedFactors + changing disabled seed (setSeed=False) hits 100% cache
+    ba1 = {
+        "dependent": "contNormal",
+        "fixedFactors": ["facExperim", "facGender"],
+        "samplingMethodNumericAccuracy": "manual",
+        "samplesNumericAccuracy": 500,
+        "setSeed": False,
+        "seed": 11,
+    }
+    rba1 = jasp.run_analysis(anova_bayesian, ds, ba1, cache=cas, cas_threshold_ms=0)
+    assert rba1.stats.misses_persisted >= 3
+    rba2 = jasp.run_analysis(
+        anova_bayesian,
+        ds,
+        {**ba1, "fixedFactors": ["facGender", "facExperim"], "seed": 999},
+        cache=cas,
+        cas_threshold_ms=0,
+    )
+    assert rba2.stats.misses_persisted == 0
+    assert rba2.stats.hits >= 3
+
+    # 6. Bayesian RM ANOVA: changing modelPrior hits 100% cache on fit_bayesian_rm_anova
+    brm1 = {
+        "repeatedMeasuresFactors": [{"name": "RM", "levels": ["L1", "L2"]}],
+        "repeatedMeasuresCells": ["contNormal", "contGamma"],
+        "betweenSubjectFactors": ["facGender"],
+        "modelPrior": "uniform",
+        "samplingMethodNumericAccuracy": "manual",
+        "samplesNumericAccuracy": 500,
+        "setSeed": True,
+        "seed": 5,
+    }
+    rbrm1 = jasp.run_analysis(anova_repeated_measures_bayesian, ds, brm1, cache=cas, cas_threshold_ms=0)
+    assert rbrm1.stats.misses_persisted == 1
+    rbrm2 = jasp.run_analysis(
+        anova_repeated_measures_bayesian,
+        ds,
+        {**brm1, "modelPrior": "betaBinomial", "betaBinomialParameterA": 1.0, "betaBinomialParameterB": 3.0},
+        cache=cas,
+        cas_threshold_ms=0,
+    )
+    assert rbrm2.stats.hits == 1
+    assert rbrm2.stats.misses_persisted == 0
+
+
 # ── Layer 3: D11 _end Encoded Columns, Plots, Output Columns, & Worker E2E ───
 
 

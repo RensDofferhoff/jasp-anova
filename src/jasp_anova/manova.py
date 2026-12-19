@@ -134,8 +134,6 @@ def _manova_fit_step(
     factor_cols: list[str],
     term_comps: list[list[str]],
     include_intercept: bool,
-    want_boxm: bool,
-    want_shapiro: bool,
 ) -> dict[str, Any]:
     Y = np.column_stack(
         [
@@ -260,102 +258,121 @@ def _manova_fit_step(
         )
         uni_out[dv] = rows_d
 
-    # Box's M test
-    boxm: dict[str, Any] | None = None
-    if want_boxm and factor_cols:
-        cell_keys = df.select(
-            pl.concat_str([pl.col(c).cast(pl.String) for c in factor_cols], separator="\x1f").alias("__cell")
-        ).get_column("__cell").to_list()
-        unique_cells = sorted(set(cell_keys))
-        nlev = len(unique_cells)
-        dfs: list[float] = []
-        mats: list[np.ndarray] = []
-        for lv in unique_cells:
-            idx_g = [i for i, k in enumerate(cell_keys) if k == lv]
-            if len(idx_g) - 1 < n_resp:
-                continue
-            dfs.append(float(len(idx_g) - 1))
-            mats.append(np.cov(Y[idx_g], rowvar=False, ddof=1))
-        if nlev < 2:
-            boxm = {
-                "chi_sq": float("nan"),
-                "df": None,
-                "p": float("nan"),
-                "note": "Box's M-test requires at least 2 factor groups.",
-            }
-        elif len(mats) < nlev:
-            boxm = {
-                "chi_sq": float("nan"),
-                "df": None,
-                "p": float("nan"),
-                "note": (
-                    "Too few observations to calculate statistic. "
-                    "Each (sub)group must have at least as many observations as there are dependent variables."
-                ),
-            }
-        else:
-            sum_df = sum(dfs)
-            pooled = sum(df_g * S_g for df_g, S_g in zip(dfs, mats)) / sum_df
-            sign_p, logdet_pool = np.linalg.slogdet(pooled)
-            signs_g = [np.linalg.slogdet(S_g) for S_g in mats]
-            if sign_p <= 0.0 or any(sg <= 0.0 for sg, _ in signs_g):
-                boxm = {
-                    "chi_sq": float("nan"),
-                    "df": None,
-                    "p": float("nan"),
-                    "note": "One or more covariance matrices are singular; Box's M-test could not be computed.",
-                }
-            else:
-                logdet_sum = sum(df_g * ld for df_g, (_, ld) in zip(dfs, signs_g))
-                minus2logM = float(sum_df * logdet_pool - logdet_sum)
-                co = (
-                    (2.0 * n_resp * n_resp + 3.0 * n_resp - 1.0)
-                    / (6.0 * (n_resp + 1.0) * (nlev - 1.0))
-                ) * (sum(1.0 / d for d in dfs) - 1.0 / sum_df)
-                chi_sq = minus2logM * (1.0 - co)
-                df_b = int(((n_resp * (n_resp - 1)) // 2 + n_resp) * (nlev - 1))
-                p_b = float(stats.chi2.sf(chi_sq, df_b)) if (math.isfinite(chi_sq) and df_b > 0) else float("nan")
-                boxm = {"chi_sq": chi_sq, "df": df_b, "p": p_b, "note": None}
-
-    # Generalized Shapiro-Wilk multivariate normality test (Villasenor-Alva & Gonzalez-Estrada, 2009)
-    mshapiro: dict[str, Any] | None = None
-    if want_shapiro:
-        if 12 <= n <= 5000 and n > n_resp:
-            Yc = Y - np.mean(Y, axis=0, keepdims=True)
-            S = np.cov(Y, rowvar=False, ddof=1)
-            eigvals, eigvecs = np.linalg.eigh(S)
-            if np.all(eigvals > 1e-12):
-                S_inv_half = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
-                Z = Yc @ S_inv_half
-                ws = [float(stats.shapiro(Z[:, j]).statistic) for j in range(n_resp)]
-                w_star = float(np.mean(ws))
-                ln_n = math.log(float(n))
-                w1 = math.log(max(1.0 - w_star, 1e-16))
-                m_val = -1.5861 - 0.31082 * ln_n - 0.083751 * (ln_n**2) + 0.0038915 * (ln_n**3)
-                s_val = math.exp(-0.4803 - 0.082676 * ln_n + 0.0030302 * (ln_n**2))
-                s2 = s_val * s_val
-                sigma2 = math.log((float(n_resp) - 1.0 + math.exp(s2)) / float(n_resp))
-                mu1 = m_val + 0.5 * s2 - 0.5 * sigma2
-                p_sh = float(stats.norm.sf(w1, loc=mu1, scale=math.sqrt(sigma2)))
-                mshapiro = {"w": w_star, "p": p_sh, "note": None}
-            else:
-                mshapiro = {
-                    "w": float("nan"),
-                    "p": float("nan"),
-                    "note": "The design matrix is not invertible. This might be due to collinear dependent variables.",
-                }
-        else:
-            mshapiro = {
-                "w": float("nan"),
-                "p": float("nan"),
-                "note": "Results unavailable due to sample size (must be between 12 and 5000) or insufficient observations.",
-            }
-
     return {
         "manova": mv_out,
         "anova": uni_out,
-        "boxm": boxm,
-        "shapiro": mshapiro,
+    }
+
+
+@jasp.step(cache="auto")
+def _manova_boxm_step(
+    df: pl.DataFrame,
+    dep_cols: list[str],
+    factor_cols: list[str],
+) -> dict[str, Any] | None:
+    """Box's M-test for homogeneity of covariance matrices (independent of MANOVA fit)."""
+    if not factor_cols:
+        return None
+    Y = np.column_stack(
+        [
+            np.asarray(df.get_column(c).cast(pl.Float64).to_numpy(), dtype=np.float64)
+            for c in dep_cols
+        ]
+    )
+    n_resp = Y.shape[1]
+    cell_keys = df.select(
+        pl.concat_str([pl.col(c).cast(pl.String) for c in factor_cols], separator="\x1f").alias("__cell")
+    ).get_column("__cell").to_list()
+    unique_cells = sorted(set(cell_keys))
+    nlev = len(unique_cells)
+    dfs: list[float] = []
+    mats: list[np.ndarray] = []
+    for lv in unique_cells:
+        idx_g = [i for i, k in enumerate(cell_keys) if k == lv]
+        if len(idx_g) - 1 < n_resp:
+            continue
+        dfs.append(float(len(idx_g) - 1))
+        mats.append(np.cov(Y[idx_g], rowvar=False, ddof=1))
+    if nlev < 2:
+        return {
+            "chi_sq": float("nan"),
+            "df": None,
+            "p": float("nan"),
+            "note": "Box's M-test requires at least 2 factor groups.",
+        }
+    if len(mats) < nlev:
+        return {
+            "chi_sq": float("nan"),
+            "df": None,
+            "p": float("nan"),
+            "note": (
+                "Too few observations to calculate statistic. "
+                "Each (sub)group must have at least as many observations as there are dependent variables."
+            ),
+        }
+    sum_df = sum(dfs)
+    pooled = sum(df_g * S_g for df_g, S_g in zip(dfs, mats)) / sum_df
+    sign_p, logdet_pool = np.linalg.slogdet(pooled)
+    signs_g = [np.linalg.slogdet(S_g) for S_g in mats]
+    if sign_p <= 0.0 or any(sg <= 0.0 for sg, _ in signs_g):
+        return {
+            "chi_sq": float("nan"),
+            "df": None,
+            "p": float("nan"),
+            "note": "One or more covariance matrices are singular; Box's M-test could not be computed.",
+        }
+    logdet_sum = sum(df_g * ld for df_g, (_, ld) in zip(dfs, signs_g))
+    minus2logM = float(sum_df * logdet_pool - logdet_sum)
+    co = (
+        (2.0 * n_resp * n_resp + 3.0 * n_resp - 1.0)
+        / (6.0 * (n_resp + 1.0) * (nlev - 1.0))
+    ) * (sum(1.0 / d for d in dfs) - 1.0 / sum_df)
+    chi_sq = minus2logM * (1.0 - co)
+    df_b = int(((n_resp * (n_resp - 1)) // 2 + n_resp) * (nlev - 1))
+    p_b = float(stats.chi2.sf(chi_sq, df_b)) if (math.isfinite(chi_sq) and df_b > 0) else float("nan")
+    return {"chi_sq": chi_sq, "df": df_b, "p": p_b, "note": None}
+
+
+@jasp.step(cache="auto")
+def _manova_shapiro_step(
+    df_deps: pl.DataFrame,
+    dep_cols: list[str],
+) -> dict[str, Any]:
+    """Generalized Shapiro-Wilk multivariate normality test (Villasenor-Alva & Gonzalez-Estrada, 2009)."""
+    Y = np.column_stack(
+        [
+            np.asarray(df_deps.get_column(c).cast(pl.Float64).to_numpy(), dtype=np.float64)
+            for c in dep_cols
+        ]
+    )
+    n, n_resp = Y.shape
+    if 12 <= n <= 5000 and n > n_resp:
+        Yc = Y - np.mean(Y, axis=0, keepdims=True)
+        S = np.cov(Y, rowvar=False, ddof=1)
+        eigvals, eigvecs = np.linalg.eigh(S)
+        if np.all(eigvals > 1e-12):
+            S_inv_half = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
+            Z = Yc @ S_inv_half
+            ws = [float(stats.shapiro(Z[:, j]).statistic) for j in range(n_resp)]
+            w_star = float(np.mean(ws))
+            ln_n = math.log(float(n))
+            w1 = math.log(max(1.0 - w_star, 1e-16))
+            m_val = -1.5861 - 0.31082 * ln_n - 0.083751 * (ln_n**2) + 0.0038915 * (ln_n**3)
+            s_val = math.exp(-0.4803 - 0.082676 * ln_n + 0.0030302 * (ln_n**2))
+            s2 = s_val * s_val
+            sigma2 = math.log((float(n_resp) - 1.0 + math.exp(s2)) / float(n_resp))
+            mu1 = m_val + 0.5 * s2 - 0.5 * sigma2
+            p_sh = float(stats.norm.sf(w1, loc=mu1, scale=math.sqrt(sigma2)))
+            return {"w": w_star, "p": p_sh, "note": None}
+        return {
+            "w": float("nan"),
+            "p": float("nan"),
+            "note": "The design matrix is not invertible. This might be due to collinear dependent variables.",
+        }
+    return {
+        "w": float("nan"),
+        "p": float("nan"),
+        "note": "Results unavailable due to sample size (must be between 12 and 5000) or insufficient observations.",
     }
 
 
@@ -398,8 +415,6 @@ def manova(data: jasp.Dataset, opts: ManovaOptions) -> jasp.Report:
         all_facs,
         term_comps,
         opts.includeIntercept,
-        opts.boxMTest,
-        opts.shapiroTest,
     )
 
     def _fmt_case(term_obj: Any) -> str:
@@ -473,23 +488,24 @@ def manova(data: jasp.Dataset, opts: ManovaOptions) -> jasp.Report:
                 rows=rows_out,
             )
 
-    if opts.boxMTest and res["boxm"] is not None:
-        bm = res["boxm"]
-        bm_notes = [bm["note"]] if bm.get("note") else []
-        report.table(
-            "assumptions/boxm",
-            "Box's M-test for Homogeneity of Covariance Matrices",
-            columns=[
-                jasp.TableColumn(key="chi_sq", label="χ²", type="number"),
-                jasp.TableColumn(key="df", label="df", type="int"),
-                jasp.TableColumn(key="p", label="p", type="pvalue"),
-            ],
-            rows=[sanitize_row({"chi_sq": bm["chi_sq"], "df": bm["df"], "p": bm["p"]})],
-            footnotes=make_footnotes(bm_notes, "fn_bm"),
-        )
+    if opts.boxMTest and all_facs:
+        bm = _manova_boxm_step(df_clean, opts.dependent, all_facs)
+        if bm is not None:
+            bm_notes = [bm["note"]] if bm.get("note") else []
+            report.table(
+                "assumptions/boxm",
+                "Box's M-test for Homogeneity of Covariance Matrices",
+                columns=[
+                    jasp.TableColumn(key="chi_sq", label="χ²", type="number"),
+                    jasp.TableColumn(key="df", label="df", type="int"),
+                    jasp.TableColumn(key="p", label="p", type="pvalue"),
+                ],
+                rows=[sanitize_row({"chi_sq": bm["chi_sq"], "df": bm["df"], "p": bm["p"]})],
+                footnotes=make_footnotes(bm_notes, "fn_bm"),
+            )
 
-    if opts.shapiroTest and res["shapiro"] is not None:
-        sh = res["shapiro"]
+    if opts.shapiroTest:
+        sh = _manova_shapiro_step(df_clean.select(list(opts.dependent)), opts.dependent)
         sh_notes = [sh["note"]] if sh.get("note") else []
         report.table(
             "assumptions/shapiro",

@@ -25,6 +25,7 @@ from ._common import (
     build_design_matrix,
     build_display_map,
     clean_slug,
+    coerce_components,
     coerce_contrasts,
     coerce_model_terms,
     coerce_rm_cells,
@@ -393,8 +394,7 @@ def _ssp_for_between_terms(
     return H_int, df_int, term_ssps, SSPE, df_err
 
 
-@jasp.step(cache="auto")
-def _rm_anova_core_step(
+def _rm_anova_core_impl(
     wide_df: pl.DataFrame,
     rm_factors: list[RMFactorSpec],
     rm_cells: list[str],
@@ -403,7 +403,6 @@ def _rm_anova_core_step(
     within_terms: list[list[str]],
     between_terms: list[list[str]],
     sum_of_squares: str,
-    want_levene: bool,
 ) -> dict[str, Any]:
     Y = np.column_stack(
         [
@@ -591,45 +590,6 @@ def _rm_anova_core_step(
             }
         )
 
-    # Levene's test per RM cell (requires between-subject factors)
-    levene_rows: list[dict[str, Any]] | None = None
-    if want_levene and between_factors:
-        levene_rows = []
-        cell_keys = wide_df.select(
-            pl.concat_str([pl.col(c).cast(pl.String) for c in between_factors], separator="\x1f").alias("__cell")
-        ).get_column("__cell")
-        # Regress each cell on between_factors interaction + covariates, test |resid| across between_factors
-        b_all_fac_term = [list(between_factors)]
-        lv_terms = [*b_all_fac_term, *([[c] for c in covariates])]
-        X_lv, _, _ = build_design_matrix(
-            wide_df,
-            between_factors,
-            covariates,
-            lv_terms,
-            factor_levels=factor_levels,
-            include_intercept=True,
-        )
-        Q_lv = orth_basis(X_lv)
-        for c in rm_cells:
-            yc = np.asarray(wide_df.get_column(c).cast(pl.Float64).to_numpy(), dtype=np.float64)
-            res_c = yc - Q_lv @ (Q_lv.T @ yc)
-            abs_r = np.abs(res_c)
-            lv_df = pl.DataFrame({"__y": abs_r, "__cell": cell_keys})
-            agg = lv_df.group_by("__cell", maintain_order=False).agg(
-                n=pl.len(), mean=pl.col("__y").mean(), ss=((pl.col("__y") - pl.col("__y").mean()) ** 2).sum()
-            )
-            k_c = agg.height
-            if k_c >= 2 and n > k_c:
-                grand = float(np.mean(abs_r))
-                ss_b_l = float(
-                    sum(float(r["n"]) * (float(r["mean"]) - grand) ** 2 for r in agg.iter_rows(named=True))
-                )
-                ss_w_l = float(sum(float(r["ss"]) for r in agg.iter_rows(named=True)))
-                d1, d2 = k_c - 1, n - k_c
-                fl = (ss_b_l / float(d1)) / (ss_w_l / float(d2)) if ss_w_l > 0.0 else float("nan")
-                plv = float(stats.f.sf(fl, d1, d2)) if math.isfinite(fl) else float("nan")
-                levene_rows.append({"cell": c, "f_val": fl, "df1": d1, "df2": d2, "p": plv})
-
     return {
         "within_strata": within_strata_raw,
         "between_terms": between_raw,
@@ -639,7 +599,6 @@ def _rm_anova_core_step(
         "total_all_ss": total_all_ss,
         "total_err_ss": total_err_ss,
         "sph_rows": sph_rows,
-        "levene_rows": levene_rows,
         "resid_std": resid_std,
         "B_hat": B_hat,
         "G_b": G_b,
@@ -654,6 +613,77 @@ def _rm_anova_core_step(
         "n_subjects": n,
         "n_cells": m,
     }
+
+
+@jasp.step(cache="auto")
+def _rm_anova_core_step(
+    wide_df: pl.DataFrame,
+    rm_factors: list[RMFactorSpec],
+    rm_cells: list[str],
+    between_factors: list[str],
+    covariates: list[str],
+    within_terms: list[list[str]],
+    between_terms: list[list[str]],
+    sum_of_squares: str,
+) -> dict[str, Any]:
+    return _rm_anova_core_impl(
+        wide_df,
+        rm_factors,
+        rm_cells,
+        between_factors,
+        covariates,
+        within_terms,
+        between_terms,
+        sum_of_squares,
+    )
+
+
+@jasp.step(cache="auto")
+def _rm_levene_step(
+    wide_df: pl.DataFrame,
+    rm_cells: list[str],
+    between_factors: list[str],
+    covariates: list[str],
+    factor_levels: dict[str, list[str]],
+) -> list[dict[str, Any]]:
+    if not between_factors:
+        return []
+    n = wide_df.height
+    levene_rows: list[dict[str, Any]] = []
+    cell_keys = wide_df.select(
+        pl.concat_str([pl.col(c).cast(pl.String) for c in between_factors], separator="\x1f").alias("__cell")
+    ).get_column("__cell")
+    # Regress each cell on between_factors interaction + covariates, test |resid| across between_factors
+    lv_terms = [list(between_factors), *([[c] for c in covariates])]
+    X_lv, _, _ = build_design_matrix(
+        wide_df,
+        between_factors,
+        covariates,
+        lv_terms,
+        factor_levels=factor_levels,
+        include_intercept=True,
+    )
+    Q_lv = orth_basis(X_lv)
+    for c in rm_cells:
+        yc = np.asarray(wide_df.get_column(c).cast(pl.Float64).to_numpy(), dtype=np.float64)
+        res_c = yc - Q_lv @ (Q_lv.T @ yc)
+        abs_r = np.abs(res_c)
+        lv_df = pl.DataFrame({"__y": abs_r, "__cell": cell_keys})
+        agg = lv_df.group_by("__cell", maintain_order=False).agg(
+            n=pl.len(), mean=pl.col("__y").mean(), ss=((pl.col("__y") - pl.col("__y").mean()) ** 2).sum()
+        )
+        k_c = agg.height
+        if k_c >= 2 and n > k_c:
+            grand = float(np.mean(abs_r))
+            ss_b_l = float(
+                sum(float(r["n"]) * (float(r["mean"]) - grand) ** 2 for r in agg.iter_rows(named=True))
+            )
+            ss_w_l = float(sum(float(r["ss"]) for r in agg.iter_rows(named=True)))
+            d1, d2 = k_c - 1, n - k_c
+            fl = (ss_b_l / float(d1)) / (ss_w_l / float(d2)) if ss_w_l > 0.0 else float("nan")
+            plv = float(stats.f.sf(fl, d1, d2)) if math.isfinite(fl) else float("nan")
+            levene_rows.append({"cell": c, "f_val": fl, "df1": d1, "df2": d2, "p": plv})
+    return levene_rows
 
 
 def _rm_cell_weights_and_labels(
@@ -823,8 +853,8 @@ def _rm_single_cell_df(
     return df_c
 
 
-@jasp.step(cache="auto")
-def _rm_followup_step(
+@jasp.step(cache="always")
+def _rm_mm_bootstrap_step(
     wide_df: pl.DataFrame,
     rm_factors: list[RMFactorSpec],
     rm_cells: list[str],
@@ -833,29 +863,53 @@ def _rm_followup_step(
     within_terms: list[list[str]],
     between_terms: list[list[str]],
     sum_of_squares: str,
+    factor_levels_b: dict[str, list[str]],
+    mm_bootstrap_samples: int,
+) -> list[np.ndarray]:
+    """Seeded nonparametric bootstrap draws for RM ANOVA marginal means (`cache="always"`)."""
+    rng = np.random.default_rng(1)
+    n_sub = wide_df.height
+    boot_cores_mm: list[np.ndarray] = []
+    for b in range(mm_bootstrap_samples):
+        if b % 50 == 0:
+            jasp.check_cancelled()
+        idx_b = rng.integers(0, n_sub, size=n_sub)
+        df_b = wide_df[idx_b]
+        # Validate all between factor levels present in resample
+        if between_factors and any(
+            df_b.get_column(bf).cast(pl.String).n_unique() < len(factor_levels_b[bf])
+            for bf in between_factors
+        ):
+            continue
+        try:
+            c_b = _rm_anova_core_impl(
+                df_b,
+                rm_factors,
+                rm_cells,
+                between_factors,
+                covariates,
+                within_terms,
+                between_terms,
+                sum_of_squares,
+            )
+            boot_cores_mm.append(c_b["B_hat"])
+        except Exception:
+            continue
+    return boot_cores_mm
+
+
+@jasp.step(cache="auto")
+def _rm_mm_term_step(
+    core: dict[str, Any],
+    rm_factors: list[RMFactorSpec],
+    between_factors: list[str],
+    covariates: list[str],
+    between_terms: list[list[str]],
     pool_followup: bool,
-    mm_terms: list[list[str]],
-    adj_method: str,
-    ph_terms: list[list[str]],
-    ph_ci_lvl: float,
-    want_conditional: bool,
-    contrasts_spec: list[dict[str, Any]],
-    custom_contrasts: list[Any],
-    c_ci_lvl: float,
-    mm_bootstrap: bool = False,
-    mm_bootstrap_samples: int = 1000,
-) -> dict[str, Any]:
-    core = _rm_anova_core_step(
-        wide_df,
-        rm_factors,
-        rm_cells,
-        between_factors,
-        covariates,
-        within_terms,
-        between_terms,
-        sum_of_squares,
-        False,
-    )
+    vars_raw: list[str],
+    boot_cores_mm: list[np.ndarray] | None = None,
+) -> dict[str, Any] | None:
+    """Compute marginal means for one term (independent of CI adjustment and sibling terms)."""
     B_hat = core["B_hat"]
     G_b = core["G_b"]
     Sigma = core["Sigma"]
@@ -869,526 +923,678 @@ def _rm_followup_step(
     rm_names = [f.name for f in rm_factors]
     all_valid_vars = set(rm_names) | set(between_factors)
 
-    # emmeans::eff_size sigma = sqrt(mean(diag(Sigma))) (identical under pooled & unpooled traces)
-    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0))
+    vs = [v for v in vars_raw if v in all_valid_vars]
+    if not vs:
+        return None
+    ell_B_list, w_W_list, combos = _rm_cell_weights_and_labels(
+        rm_factors,
+        between_factors,
+        covariates,
+        between_terms,
+        factor_levels_b,
+        cov_means,
+        vs,
+        pl.DataFrame(),
+    )
+    m_c = len(combos)
 
-    # 1. Marginal means
-    mm_out: list[dict[str, Any]] = []
-    boot_cores_mm: list[np.ndarray] | None = None
-    if mm_terms and mm_bootstrap and mm_bootstrap_samples >= 2:
-        rng = np.random.default_rng(1)
-        n_sub = wide_df.height
-        boot_cores_mm = []
-        for b in range(mm_bootstrap_samples):
-            if b % 50 == 0:
-                jasp.check_cancelled()
-            idx_b = rng.integers(0, n_sub, size=n_sub)
-            df_b = wide_df[idx_b]
-            # Validate all between factor levels present in resample
-            if between_factors and any(
-                df_b.get_column(bf).cast(pl.String).n_unique() < len(factor_levels_b[bf])
-                for bf in between_factors
-            ):
-                continue
-            try:
-                c_b = _rm_anova_core_step(
-                    df_b,
-                    rm_factors,
-                    rm_cells,
-                    between_factors,
-                    covariates,
-                    within_terms,
-                    between_terms,
-                    sum_of_squares,
-                    False,
-                )
-                boot_cores_mm.append(c_b["B_hat"])
-            except Exception:
-                continue
-
-    for vars_raw in mm_terms:
-        vs = [v for v in vars_raw if v in all_valid_vars]
-        if not vs:
-            continue
-        ell_B_list, w_W_list, combos = _rm_cell_weights_and_labels(
-            rm_factors,
-            between_factors,
-            covariates,
-            between_terms,
-            factor_levels_b,
-            cov_means,
-            vs,
-            wide_df,
-        )
-        m_c = len(combos)
-
-        ests_raw = np.empty(m_c, dtype=np.float64)
-        ses_raw = np.empty(m_c, dtype=np.float64)
-        dfs_raw = np.empty(m_c, dtype=np.float64)
-        for idx in range(m_c):
-            w_vec = np.zeros(m_c, dtype=np.float64)
-            w_vec[idx] = 1.0
-            ests_raw[idx], ses_raw[idx], dfs_raw[idx] = _rm_contrast_est_se_df(
-                B_hat,
-                G_b,
-                Sigma,
-                df_err_b,
-                ell_B_list,
-                w_W_list,
-                w_vec,
-                pool_followup=pool_followup,
-                q_between=q_between,
-                ms_err_b=ms_err_b,
-                within_strata=within_strata,
-            )
-
-        t_raw = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
-        p_raw_arr = np.where(
-            np.isfinite(t_raw) & (dfs_raw > 0.0),
-            2.0 * stats.t.sf(np.abs(t_raw), df=dfs_raw),
-            np.nan,
-        )
-        p_adj_arr = adjust_pvalues(
-            p_raw_arr, adj_method if adj_method in ("bonferroni", "sidak") else "none"
+    ests_raw = np.empty(m_c, dtype=np.float64)
+    ses_raw = np.empty(m_c, dtype=np.float64)
+    dfs_raw = np.empty(m_c, dtype=np.float64)
+    for idx in range(m_c):
+        w_vec = np.zeros(m_c, dtype=np.float64)
+        w_vec[idx] = 1.0
+        ests_raw[idx], ses_raw[idx], dfs_raw[idx] = _rm_contrast_est_se_df(
+            B_hat,
+            G_b,
+            Sigma,
+            df_err_b,
+            ell_B_list,
+            w_W_list,
+            w_vec,
+            pool_followup=pool_followup,
+            q_between=q_between,
+            ms_err_b=ms_err_b,
+            within_strata=within_strata,
         )
 
-        # Boot & Jackknife arrays when bootstrap enabled
-        boot_mat: np.ndarray | None = None
-        jack_mat: np.ndarray | None = None
-        if boot_cores_mm:
-            boot_mat = np.array(
+    t_raw = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
+    p_raw_arr = np.where(
+        np.isfinite(t_raw) & (dfs_raw > 0.0),
+        2.0 * stats.t.sf(np.abs(t_raw), df=dfs_raw),
+        np.nan,
+    )
+
+    # Boot & Jackknife arrays when bootstrap enabled
+    boot_mat: np.ndarray | None = None
+    jack_mat: np.ndarray | None = None
+    if boot_cores_mm:
+        boot_mat = np.array(
+            [
+                [float(ell_B_list[k_i] @ Bh @ w_W_list[k_i]) for k_i in range(m_c)]
+                for Bh in boot_cores_mm
+            ],
+            dtype=np.float64,
+        )
+        if jack_B is not None:
+            jack_mat = np.array(
                 [
-                    [float(ell_B_list[k_i] @ Bh @ w_W_list[k_i]) for k_i in range(m_c)]
-                    for Bh in boot_cores_mm
+                    [float(ell_B_list[k_i] @ jack_B[s_i] @ w_W_list[k_i]) for k_i in range(m_c)]
+                    for s_i in range(jack_B.shape[0])
                 ],
                 dtype=np.float64,
             )
-            if jack_B is not None:
-                jack_mat = np.array(
-                    [
-                        [float(ell_B_list[k_i] @ jack_B[s_i] @ w_W_list[k_i]) for k_i in range(m_c)]
-                        for s_i in range(jack_B.shape[0])
-                    ],
-                    dtype=np.float64,
-                )
 
-        rows: list[dict[str, Any]] = []
-        for idx, combo in enumerate(combos):
-            df_use = float(dfs_raw[idx])
+    rows: list[dict[str, Any]] = []
+    for idx, combo in enumerate(combos):
+        est_hat = float(ests_raw[idx])
+        se_hat = float(ses_raw[idx])
+        df_use = float(dfs_raw[idx])
+        bias_val: float | None = None
+        if boot_mat is not None and boot_mat.shape[0] >= 2:
+            est, bias_v, se, ci_lo, ci_hi = bca_ci_summary(
+                est_hat,
+                boot_mat[:, idx],
+                jack_mat[:, idx] if jack_mat is not None else None,
+                conf=0.95,
+            )
+            bias_val = bias_v
+            has_boot_ci = True
+        else:
+            est = est_hat
+            se = se_hat
+            ci_lo = float("nan")
+            ci_hi = float("nan")
+            has_boot_ci = False
+        ro: dict[str, Any] = {v: val for v, val in zip(vs, combo)}
+        ro.update(
+            {
+                "lsmean": est,
+                "bias": bias_val,
+                "se": se,
+                "df": df_use,
+                "ci_lo": ci_lo,
+                "ci_hi": ci_hi,
+                "has_boot_ci": has_boot_ci,
+                "t_ratio": float(t_raw[idx]),
+                "p_raw": float(p_raw_arr[idx]),
+            }
+        )
+        rows.append(ro)
+    return {"vars": vs, "rows": rows}
+
+
+def _finalize_rm_mm_adj(item: dict[str, Any], adj_method: str) -> dict[str, Any]:
+    """Apply CI correction and p-value adjustment outside the cached MM step."""
+    rows_in = item["rows"]
+    m_c = len(rows_in)
+    p_raw_arr = np.array([float(r["p_raw"]) for r in rows_in], dtype=np.float64)
+    p_adj_arr = adjust_pvalues(
+        p_raw_arr, adj_method if adj_method in ("bonferroni", "sidak") else "none"
+    )
+    out_rows: list[dict[str, Any]] = []
+    for idx, r in enumerate(rows_in):
+        nr = dict(r)
+        if not nr.get("has_boot_ci"):
+            df_use = float(nr["df"])
             if adj_method == "bonferroni":
                 t_crit = float(stats.t.ppf(1.0 - 0.05 / (2.0 * m_c), df=df_use))
             elif adj_method == "sidak":
                 t_crit = float(stats.t.ppf(0.5 + 0.5 * (0.95 ** (1.0 / m_c)), df=df_use))
             else:
                 t_crit = float(stats.t.ppf(0.975, df=df_use))
+            est_hat = float(nr["lsmean"])
+            se_hat = float(nr["se"])
+            nr["ci_lo"] = est_hat - t_crit * se_hat
+            nr["ci_hi"] = est_hat + t_crit * se_hat
+        nr["p"] = float(p_adj_arr[idx])
+        out_rows.append(nr)
+    return {"vars": item["vars"], "rows": out_rows}
 
-            est_hat = float(ests_raw[idx])
-            se_hat = float(ses_raw[idx])
-            bias_val: float | None = None
-            if mm_bootstrap and boot_mat is not None and boot_mat.shape[0] >= 2:
-                est, bias_v, se, ci_lo, ci_hi = bca_ci_summary(
-                    est_hat,
-                    boot_mat[:, idx],
-                    jack_mat[:, idx] if jack_mat is not None else None,
-                    conf=0.95,
+
+@jasp.step(cache="auto")
+def _rm_posthoc_base_step(
+    core: dict[str, Any],
+    rm_factors: list[RMFactorSpec],
+    between_factors: list[str],
+    covariates: list[str],
+    between_terms: list[list[str]],
+    pool_followup: bool,
+    vars_raw: list[str],
+) -> dict[str, Any] | None:
+    """Compute pairwise RM post-hoc statistics for one term (independent of CI level / conditional flag)."""
+    B_hat = core["B_hat"]
+    G_b = core["G_b"]
+    Sigma = core["Sigma"]
+    df_err_b = core["df_err_b"]
+    q_between = core["q_between"]
+    ms_err_b = float(core["ms_err_b"])
+    within_strata = core["within_strata"]
+    factor_levels_b = core["factor_levels"]
+    cov_means = core["cov_means"]
+    rm_names = [f.name for f in rm_factors]
+    all_valid_vars = set(rm_names) | set(between_factors)
+    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0))
+
+    vs = [v for v in vars_raw if v in all_valid_vars]
+    if not vs:
+        return None
+    ell_B_list, w_W_list, combos = _rm_cell_weights_and_labels(
+        rm_factors,
+        between_factors,
+        covariates,
+        between_terms,
+        factor_levels_b,
+        cov_means,
+        vs,
+        pl.DataFrame(),
+    )
+    k = len(combos)
+    if k < 2:
+        return None
+    pairs = [(i, j) for i in range(k) for j in range(i + 1, k)]
+    jasp.check_limit(
+        "pairwise comparisons",
+        len(pairs),
+        500,
+        step_id="rm_posthoc",
+        title="Post Hoc Comparisons",
+    )
+    is_within = any(v in rm_names for v in vs)
+    lbls = [", ".join(c) for c in combos]
+    mu_vec = np.array([float(ell_B_list[idx] @ B_hat @ w_W_list[idx]) for idx in range(k)], dtype=np.float64)
+    df_cell = _rm_single_cell_df(
+        G_b,
+        Sigma,
+        df_err_b,
+        ell_B_list[0],
+        w_W_list[0],
+        pool_followup=pool_followup,
+        q_between=q_between,
+        ms_err_b=ms_err_b,
+        within_strata=within_strata,
+    )
+
+    ests = np.empty(len(pairs), dtype=np.float64)
+    ses = np.empty(len(pairs), dtype=np.float64)
+    dfs = np.empty(len(pairs), dtype=np.float64)
+    cds = np.empty(len(pairs), dtype=np.float64)
+    for p_idx, (i, j) in enumerate(pairs):
+        w_vec = np.zeros(k, dtype=np.float64)
+        w_vec[i] = 1.0
+        w_vec[j] = -1.0
+        est_p, se_p, df_p = _rm_contrast_est_se_df(
+            B_hat,
+            G_b,
+            Sigma,
+            df_err_b,
+            ell_B_list,
+            w_W_list,
+            w_vec,
+            pool_followup=pool_followup,
+            q_between=q_between,
+            ms_err_b=ms_err_b,
+            within_strata=within_strata,
+        )
+        ests[p_idx], ses[p_idx], dfs[p_idx] = est_p, se_p, df_p
+        dv, _, _, _ = eff_size_cohen_d_and_ci(
+            est_p,
+            se_p,
+            sigma_d,
+            df_err_b,
+            w_vec,
+            mu_vec,
+            df_cell,
+            0.95,
+            rescale_weights=False,
+        )
+        cds[p_idx] = dv
+
+    ts = np.where(ses > 0.0, ests / ses, np.nan)
+    p_raw = np.where(np.isfinite(ts) & (dfs > 0.0), 2.0 * stats.t.sf(np.abs(ts), df=dfs), np.nan)
+    if is_within:
+        p_tukey = np.full(len(pairs), np.nan)
+        p_scheffe = np.full(len(pairs), np.nan)
+    else:
+        p_tukey = np.where(
+            np.isfinite(ts),
+            stats.studentized_range.sf(np.abs(ts) * math.sqrt(2.0), k, dfs),
+            np.nan,
+        )
+        p_scheffe = np.where(
+            np.isfinite(ts),
+            stats.f.sf((ts * ts) / max(k - 1, 1), max(k - 1, 1), dfs),
+            np.nan,
+        )
+    p_bonf = adjust_pvalues(p_raw, "bonferroni")
+    p_holm = adjust_pvalues(p_raw, "holm")
+    p_fdr = adjust_pvalues(p_raw, "fdr")
+
+    std_rows: list[dict[str, Any]] = []
+    for idx, (i, j) in enumerate(pairs):
+        std_rows.append(
+            {
+                "i": i,
+                "j": j,
+                "contrast_a": lbls[i],
+                "contrast_b": lbls[j],
+                "estimate": float(ests[idx]),
+                "se": float(ses[idx]),
+                "df": float(dfs[idx]),
+                "t_ratio": float(ts[idx]),
+                "cohen_d": float(cds[idx]),
+                "p_raw": float(p_raw[idx]),
+                "p_tukey": None if is_within else float(p_tukey[idx]),
+                "p_scheffe": None if is_within else float(p_scheffe[idx]),
+                "p_bonf": float(p_bonf[idx]),
+                "p_holm": float(p_holm[idx]),
+                "p_fdr": float(p_fdr[idx]),
+            }
+        )
+
+    avgd_over = [
+        nm
+        for nm in [*rm_names, *between_factors]
+        if nm not in vs and (nm in rm_names or any(nm in t for t in between_terms))
+    ]
+    return {
+        "vars": vs,
+        "combos": combos,
+        "levels": lbls,
+        "pairs": pairs,
+        "is_within": is_within,
+        "n_fam": k,
+        "avgd_over": avgd_over,
+        "standard": std_rows,
+        "sigma_d": sigma_d,
+        "df_err_b": df_err_b,
+        "df_cell": df_cell,
+        "mu_vec": mu_vec,
+    }
+
+
+def _finalize_rm_posthoc_ci(ph_base: dict[str, Any], ph_ci_lvl: float) -> list[dict[str, Any]]:
+    k = int(ph_base["n_fam"])
+    pairs = ph_base["pairs"]
+    sigma_d = float(ph_base["sigma_d"])
+    df_err_b = float(ph_base["df_err_b"])
+    df_cell = float(ph_base["df_cell"])
+    mu_vec = ph_base["mu_vec"]
+    d_ci_lvl = bonferroni_confidence_level(ph_ci_lvl, k)
+    out: list[dict[str, Any]] = []
+    for r in ph_base["standard"]:
+        nr = dict(r)
+        i, j = int(r["i"]), int(r["j"])
+        est = float(r["estimate"])
+        se = float(r["se"])
+        df_u = float(r["df"])
+        tc_b = float(stats.t.ppf(1.0 - (1.0 - ph_ci_lvl) / (2.0 * len(pairs)), df=df_u))
+        w_vec = np.zeros(k, dtype=np.float64)
+        w_vec[i] = 1.0
+        w_vec[j] = -1.0
+        _, _, dlo, dhi = eff_size_cohen_d_and_ci(
+            est, se, sigma_d, df_err_b, w_vec, mu_vec, df_cell, d_ci_lvl, rescale_weights=False
+        )
+        nr["ci_lo"] = est - tc_b * se
+        nr["ci_hi"] = est + tc_b * se
+        nr["cohen_d_lo"] = float(dlo)
+        nr["cohen_d_hi"] = float(dhi)
+        out.append(nr)
+    return out
+
+
+@jasp.step(cache="auto")
+def _rm_posthoc_cond_step(
+    core: dict[str, Any],
+    rm_factors: list[RMFactorSpec],
+    between_factors: list[str],
+    covariates: list[str],
+    between_terms: list[list[str]],
+    pool_followup: bool,
+    vars_raw: list[str],
+) -> list[dict[str, Any]]:
+    """Compute conditional post-hoc blocks for one interaction term (independent of CI level)."""
+    B_hat = core["B_hat"]
+    G_b = core["G_b"]
+    Sigma = core["Sigma"]
+    df_err_b = core["df_err_b"]
+    q_between = core["q_between"]
+    ms_err_b = float(core["ms_err_b"])
+    within_strata = core["within_strata"]
+    factor_levels_b = core["factor_levels"]
+    cov_means = core["cov_means"]
+    rm_names = [f.name for f in rm_factors]
+    all_valid_vars = set(rm_names) | set(between_factors)
+    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0))
+
+    vs = [v for v in vars_raw if v in all_valid_vars]
+    if len(vs) < 2:
+        return []
+    ell_B_list, w_W_list, combos = _rm_cell_weights_and_labels(
+        rm_factors,
+        between_factors,
+        covariates,
+        between_terms,
+        factor_levels_b,
+        cov_means,
+        vs,
+        pl.DataFrame(),
+    )
+    k = len(combos)
+    if k < 2:
+        return []
+    is_within = any(v in rm_names for v in vs)
+    mu_vec = np.array([float(ell_B_list[idx] @ B_hat @ w_W_list[idx]) for idx in range(k)], dtype=np.float64)
+    df_cell = _rm_single_cell_df(
+        G_b,
+        Sigma,
+        df_err_b,
+        ell_B_list[0],
+        w_W_list[0],
+        pool_followup=pool_followup,
+        q_between=q_between,
+        ms_err_b=ms_err_b,
+        within_strata=within_strata,
+    )
+
+    cond_blocks: list[dict[str, Any]] = []
+    for focus_pos, focus_var in enumerate(vs):
+        other_positions = [p for p in range(len(vs)) if p != focus_pos]
+        other_combos = list(
+            dict.fromkeys(
+                tuple(combos[idx][p] for p in other_positions) for idx in range(k)
+            )
+        )
+        c_rows: list[dict[str, Any]] = []
+        for oc in other_combos:
+            sub_idxs = [
+                idx for idx in range(k)
+                if tuple(combos[idx][p] for p in other_positions) == oc
+            ]
+            sub_k = len(sub_idxs)
+            if sub_k < 2:
+                continue
+            sub_pairs = [(a, b) for ii, a in enumerate(sub_idxs) for b in sub_idxs[ii + 1 :]]
+            s_est = np.empty(len(sub_pairs), dtype=np.float64)
+            s_se = np.empty(len(sub_pairs), dtype=np.float64)
+            s_df = np.empty(len(sub_pairs), dtype=np.float64)
+            s_cd = np.empty(len(sub_pairs), dtype=np.float64)
+            for r_i, (a, b) in enumerate(sub_pairs):
+                w_vec = np.zeros(k, dtype=np.float64)
+                w_vec[a] = 1.0
+                w_vec[b] = -1.0
+                ep, sp, dfp = _rm_contrast_est_se_df(
+                    B_hat,
+                    G_b,
+                    Sigma,
+                    df_err_b,
+                    ell_B_list,
+                    w_W_list,
+                    w_vec,
+                    pool_followup=pool_followup,
+                    q_between=q_between,
+                    ms_err_b=ms_err_b,
+                    within_strata=within_strata,
                 )
-                bias_val = bias_v
+                s_est[r_i], s_se[r_i], s_df[r_i] = ep, sp, dfp
+                dv, _, _, _ = eff_size_cohen_d_and_ci(
+                    ep,
+                    sp,
+                    sigma_d,
+                    df_err_b,
+                    w_vec,
+                    mu_vec,
+                    df_cell,
+                    0.95,
+                    rescale_weights=False,
+                )
+                s_cd[r_i] = dv
+            s_t = np.where(s_se > 0.0, s_est / s_se, np.nan)
+            s_pr = np.where(np.isfinite(s_t) & (s_df > 0.0), 2.0 * stats.t.sf(np.abs(s_t), df=s_df), np.nan)
+            if is_within:
+                s_ptuk = np.full(len(sub_pairs), np.nan)
+                s_psch = np.full(len(sub_pairs), np.nan)
             else:
-                est = est_hat
-                se = se_hat
-                ci_lo = est_hat - t_crit * se_hat
-                ci_hi = est_hat + t_crit * se_hat
-            ro: dict[str, Any] = {v: val for v, val in zip(vs, combo)}
-            ro.update(
-                {
-                    "lsmean": est,
-                    "bias": bias_val,
-                    "se": se,
-                    "df": df_use,
-                    "ci_lo": ci_lo,
-                    "ci_hi": ci_hi,
-                    "t_ratio": float(t_raw[idx]),
-                    "p": float(p_adj_arr[idx]),
-                }
-            )
-            rows.append(ro)
-        mm_out.append({"vars": vs, "rows": rows})
+                s_ptuk = np.where(
+                    np.isfinite(s_t),
+                    stats.studentized_range.sf(np.abs(s_t) * math.sqrt(2.0), sub_k, s_df),
+                    np.nan,
+                )
+                s_psch = np.where(
+                    np.isfinite(s_t),
+                    stats.f.sf((s_t * s_t) / max(sub_k - 1, 1), max(sub_k - 1, 1), s_df),
+                    np.nan,
+                )
+            s_pbonf = adjust_pvalues(s_pr, "bonferroni")
+            s_pholm = adjust_pvalues(s_pr, "holm")
+            s_pfdr = adjust_pvalues(s_pr, "fdr")
+            cond_lbl = ", ".join(oc)
+            for r_i, (a, b) in enumerate(sub_pairs):
+                c_rows.append(
+                    {
+                        "a": a,
+                        "b": b,
+                        "n_pairs": len(sub_pairs),
+                        "sub_k": sub_k,
+                        "condition": cond_lbl,
+                        "contrast_a": combos[a][focus_pos],
+                        "contrast_b": combos[b][focus_pos],
+                        "estimate": float(s_est[r_i]),
+                        "se": float(s_se[r_i]),
+                        "df": float(s_df[r_i]),
+                        "t_ratio": float(s_t[r_i]),
+                        "cohen_d": float(s_cd[r_i]),
+                        "p_tukey": None if is_within else float(s_ptuk[r_i]),
+                        "p_scheffe": None if is_within else float(s_psch[r_i]),
+                        "p_bonf": float(s_pbonf[r_i]),
+                        "p_holm": float(s_pholm[r_i]),
+                        "p_fdr": float(s_pfdr[r_i]),
+                    }
+                )
+        if c_rows:
+            cond_blocks.append({"focus_var": focus_var, "rows": c_rows})
+    return cond_blocks
 
-    # 2. Post-hoc pairwise comparisons
-    ph_out: list[dict[str, Any]] = []
-    for vars_raw in ph_terms:
-        vs = [v for v in vars_raw if v in all_valid_vars]
-        if not vs:
-            continue
-        ell_B_list, w_W_list, combos = _rm_cell_weights_and_labels(
-            rm_factors,
-            between_factors,
-            covariates,
-            between_terms,
-            factor_levels_b,
-            cov_means,
-            vs,
-            wide_df,
-        )
-        k = len(combos)
-        if k < 2:
-            continue
-        pairs = [(i, j) for i in range(k) for j in range(i + 1, k)]
-        jasp.check_limit(
-            "pairwise comparisons",
-            len(pairs),
-            500,
-            step_id="rm_posthoc",
-            title="Post Hoc Comparisons",
-        )
-        is_within = any(v in rm_names for v in vs)
-        lbls = [", ".join(c) for c in combos]
-        mu_vec = np.array([float(ell_B_list[idx] @ B_hat @ w_W_list[idx]) for idx in range(k)], dtype=np.float64)
-        df_cell = _rm_single_cell_df(
-            G_b,
-            Sigma,
-            df_err_b,
-            ell_B_list[0],
-            w_W_list[0],
-            pool_followup=pool_followup,
-            q_between=q_between,
-            ms_err_b=ms_err_b,
-            within_strata=within_strata,
-        )
-        d_ci_lvl = bonferroni_confidence_level(ph_ci_lvl, k)
 
-        ests = np.empty(len(pairs), dtype=np.float64)
-        ses = np.empty(len(pairs), dtype=np.float64)
-        dfs = np.empty(len(pairs), dtype=np.float64)
-        cds = np.empty(len(pairs), dtype=np.float64)
-        cd_los = np.empty(len(pairs), dtype=np.float64)
-        cd_his = np.empty(len(pairs), dtype=np.float64)
-        for p_idx, (i, j) in enumerate(pairs):
+def _finalize_rm_posthoc_cond_ci(
+    cond_blocks: list[dict[str, Any]],
+    ph_base: dict[str, Any],
+    ph_ci_lvl: float,
+) -> list[dict[str, Any]]:
+    k = int(ph_base["n_fam"])
+    sigma_d = float(ph_base["sigma_d"])
+    df_err_b = float(ph_base["df_err_b"])
+    df_cell = float(ph_base["df_cell"])
+    mu_vec = ph_base["mu_vec"]
+    out_blocks: list[dict[str, Any]] = []
+    for cb in cond_blocks:
+        new_rows: list[dict[str, Any]] = []
+        for r in cb["rows"]:
+            nr = dict(r)
+            est_v = float(r["estimate"])
+            se_v = float(r["se"])
+            df_v = float(r["df"])
+            n_pairs = int(r["n_pairs"])
+            sub_k = int(r["sub_k"])
+            s_tc = float(stats.t.ppf(1.0 - (1.0 - ph_ci_lvl) / (2.0 * n_pairs), df=df_v))
             w_vec = np.zeros(k, dtype=np.float64)
-            w_vec[i] = 1.0
-            w_vec[j] = -1.0
-            est_p, se_p, df_p = _rm_contrast_est_se_df(
-                B_hat,
-                G_b,
-                Sigma,
-                df_err_b,
-                ell_B_list,
-                w_W_list,
-                w_vec,
-                pool_followup=pool_followup,
-                q_between=q_between,
-                ms_err_b=ms_err_b,
-                within_strata=within_strata,
+            w_vec[int(r["a"])] = 1.0
+            w_vec[int(r["b"])] = -1.0
+            sub_d_ci_lvl = bonferroni_confidence_level(ph_ci_lvl, sub_k)
+            _, _, dlo, dhi = eff_size_cohen_d_and_ci(
+                est_v, se_v, sigma_d, df_err_b, w_vec, mu_vec, df_cell, sub_d_ci_lvl, rescale_weights=False
             )
-            ests[p_idx], ses[p_idx], dfs[p_idx] = est_p, se_p, df_p
-            dv, _, dlo, dhi = eff_size_cohen_d_and_ci(
-                est_p,
-                se_p,
-                sigma_d,
-                df_err_b,
-                w_vec,
-                mu_vec,
-                df_cell,
-                d_ci_lvl,
-                rescale_weights=False,
-            )
-            cds[p_idx], cd_los[p_idx], cd_his[p_idx] = dv, dlo, dhi
+            nr["ci_lo"] = est_v - s_tc * se_v
+            nr["ci_hi"] = est_v + s_tc * se_v
+            nr["cohen_d_lo"] = float(dlo)
+            nr["cohen_d_hi"] = float(dhi)
+            new_rows.append(nr)
+        out_blocks.append({"focus_var": cb["focus_var"], "rows": new_rows})
+    return out_blocks
 
-        ts = np.where(ses > 0.0, ests / ses, np.nan)
-        p_raw = np.where(np.isfinite(ts) & (dfs > 0.0), 2.0 * stats.t.sf(np.abs(ts), df=dfs), np.nan)
-        if is_within:
-            p_tukey = np.full(len(pairs), np.nan)
-            p_scheffe = np.full(len(pairs), np.nan)
-        else:
-            p_tukey = np.where(
-                np.isfinite(ts),
-                stats.studentized_range.sf(np.abs(ts) * math.sqrt(2.0), k, dfs),
-                np.nan,
-            )
-            p_scheffe = np.where(
-                np.isfinite(ts),
-                stats.f.sf((ts * ts) / max(k - 1, 1), max(k - 1, 1), dfs),
-                np.nan,
-            )
-        p_bonf = adjust_pvalues(p_raw, "bonferroni")
-        p_holm = adjust_pvalues(p_raw, "holm")
-        p_fdr = adjust_pvalues(p_raw, "fdr")
 
-        std_rows: list[dict[str, Any]] = []
-        for idx, (i, j) in enumerate(pairs):
-            est = float(ests[idx])
-            se = float(ses[idx])
-            df_u = float(dfs[idx])
-            tc_b = float(stats.t.ppf(1.0 - (1.0 - ph_ci_lvl) / (2.0 * len(pairs)), df=df_u))
-            std_rows.append(
-                {
-                    "i": i,
-                    "j": j,
-                    "contrast_a": lbls[i],
-                    "contrast_b": lbls[j],
-                    "estimate": est,
-                    "ci_lo": est - tc_b * se,
-                    "ci_hi": est + tc_b * se,
-                    "se": se,
-                    "df": df_u,
-                    "t_ratio": float(ts[idx]),
-                    "cohen_d": float(cds[idx]),
-                    "cohen_d_lo": float(cd_los[idx]),
-                    "cohen_d_hi": float(cd_his[idx]),
-                    "p_raw": float(p_raw[idx]),
-                    "p_tukey": None if is_within else float(p_tukey[idx]),
-                    "p_scheffe": None if is_within else float(p_scheffe[idx]),
-                    "p_bonf": float(p_bonf[idx]),
-                    "p_holm": float(p_holm[idx]),
-                    "p_fdr": float(p_fdr[idx]),
-                }
-            )
+@jasp.step(cache="auto")
+def _rm_contrast_item_step(
+    core: dict[str, Any],
+    rm_factors: list[RMFactorSpec],
+    between_factors: list[str],
+    covariates: list[str],
+    between_terms: list[list[str]],
+    pool_followup: bool,
+    vs: list[str],
+    ct: str,
+    custom_contrasts_item: list[Any],
+) -> dict[str, Any] | None:
+    """Compute one RM contrast item (independent of sibling contrasts and CI level)."""
+    B_hat = core["B_hat"]
+    G_b = core["G_b"]
+    Sigma = core["Sigma"]
+    df_err_b = core["df_err_b"]
+    q_between = core["q_between"]
+    ms_err_b = float(core["ms_err_b"])
+    within_strata = core["within_strata"]
+    factor_levels_b = core["factor_levels"]
+    cov_means = core["cov_means"]
+    rm_names = [f.name for f in rm_factors]
+    all_valid_vars = set(rm_names) | set(between_factors)
+    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0))
 
-        cond_blocks: list[dict[str, Any]] = []
-        if want_conditional and len(vs) >= 2:
-            for focus_pos, focus_var in enumerate(vs):
-                other_positions = [p for p in range(len(vs)) if p != focus_pos]
-                other_combos = list(
-                    dict.fromkeys(
-                        tuple(combos[idx][p] for p in other_positions) for idx in range(k)
-                    )
-                )
-                c_rows: list[dict[str, Any]] = []
-                for oc in other_combos:
-                    sub_idxs = [
-                        idx for idx in range(k)
-                        if tuple(combos[idx][p] for p in other_positions) == oc
-                    ]
-                    sub_k = len(sub_idxs)
-                    if sub_k < 2:
-                        continue
-                    sub_pairs = [(a, b) for ii, a in enumerate(sub_idxs) for b in sub_idxs[ii + 1 :]]
-                    s_est = np.empty(len(sub_pairs), dtype=np.float64)
-                    s_se = np.empty(len(sub_pairs), dtype=np.float64)
-                    s_df = np.empty(len(sub_pairs), dtype=np.float64)
-                    s_cd = np.empty(len(sub_pairs), dtype=np.float64)
-                    s_cd_lo = np.empty(len(sub_pairs), dtype=np.float64)
-                    s_cd_hi = np.empty(len(sub_pairs), dtype=np.float64)
-                    sub_d_ci_lvl = bonferroni_confidence_level(ph_ci_lvl, sub_k)
-                    for r_i, (a, b) in enumerate(sub_pairs):
-                        w_vec = np.zeros(k, dtype=np.float64)
-                        w_vec[a] = 1.0
-                        w_vec[b] = -1.0
-                        ep, sp, dfp = _rm_contrast_est_se_df(
-                            B_hat,
-                            G_b,
-                            Sigma,
-                            df_err_b,
-                            ell_B_list,
-                            w_W_list,
-                            w_vec,
-                            pool_followup=pool_followup,
-                            q_between=q_between,
-                            ms_err_b=ms_err_b,
-                            within_strata=within_strata,
-                        )
-                        s_est[r_i], s_se[r_i], s_df[r_i] = ep, sp, dfp
-                        dv, _, dlo, dhi = eff_size_cohen_d_and_ci(
-                            ep,
-                            sp,
-                            sigma_d,
-                            df_err_b,
-                            w_vec,
-                            mu_vec,
-                            df_cell,
-                            sub_d_ci_lvl,
-                            rescale_weights=False,
-                        )
-                        s_cd[r_i], s_cd_lo[r_i], s_cd_hi[r_i] = dv, dlo, dhi
-                    s_t = np.where(s_se > 0.0, s_est / s_se, np.nan)
-                    s_pr = np.where(np.isfinite(s_t) & (s_df > 0.0), 2.0 * stats.t.sf(np.abs(s_t), df=s_df), np.nan)
-                    if is_within:
-                        s_ptuk = np.full(len(sub_pairs), np.nan)
-                        s_psch = np.full(len(sub_pairs), np.nan)
-                    else:
-                        s_ptuk = np.where(
-                            np.isfinite(s_t),
-                            stats.studentized_range.sf(np.abs(s_t) * math.sqrt(2.0), sub_k, s_df),
-                            np.nan,
-                        )
-                        s_psch = np.where(
-                            np.isfinite(s_t),
-                            stats.f.sf((s_t * s_t) / max(sub_k - 1, 1), max(sub_k - 1, 1), s_df),
-                            np.nan,
-                        )
-                    s_pbonf = adjust_pvalues(s_pr, "bonferroni")
-                    s_pholm = adjust_pvalues(s_pr, "holm")
-                    s_pfdr = adjust_pvalues(s_pr, "fdr")
-                    cond_lbl = ", ".join(oc)
-                    for r_i, (a, b) in enumerate(sub_pairs):
-                        est_v = float(s_est[r_i])
-                        se_v = float(s_se[r_i])
-                        df_v = float(s_df[r_i])
-                        s_tc = float(stats.t.ppf(1.0 - (1.0 - ph_ci_lvl) / (2.0 * len(sub_pairs)), df=df_v))
-                        c_rows.append(
-                            {
-                                "condition": cond_lbl,
-                                "contrast_a": combos[a][focus_pos],
-                                "contrast_b": combos[b][focus_pos],
-                                "estimate": est_v,
-                                "ci_lo": est_v - s_tc * se_v,
-                                "ci_hi": est_v + s_tc * se_v,
-                                "se": se_v,
-                                "df": df_v,
-                                "t_ratio": float(s_t[r_i]),
-                                "cohen_d": float(s_cd[r_i]),
-                                "cohen_d_lo": float(s_cd_lo[r_i]),
-                                "cohen_d_hi": float(s_cd_hi[r_i]),
-                                "p_tukey": None if is_within else float(s_ptuk[r_i]),
-                                "p_scheffe": None if is_within else float(s_psch[r_i]),
-                                "p_bonf": float(s_pbonf[r_i]),
-                                "p_holm": float(s_pholm[r_i]),
-                                "p_fdr": float(s_pfdr[r_i]),
-                            }
-                        )
-                if c_rows:
-                    cond_blocks.append({"focus_var": focus_var, "rows": c_rows})
+    if not vs or not all(v in all_valid_vars for v in vs):
+        return None
+    ell_B_list, w_W_list, combos = _rm_cell_weights_and_labels(
+        rm_factors,
+        between_factors,
+        covariates,
+        between_terms,
+        factor_levels_b,
+        cov_means,
+        vs,
+        pl.DataFrame(),
+    )
+    lvls = [", ".join(c) for c in combos] if len(vs) > 1 else [c[0] for c in combos]
 
-        avgd_over = [
-            nm
-            for nm in [*rm_names, *between_factors]
-            if nm not in vs and (nm in rm_names or any(nm in t for t in between_terms))
-        ]
-        ph_out.append(
-            {
-                "vars": vs,
-                "levels": lbls,
-                "pairs": pairs,
-                "is_within": is_within,
-                "n_fam": k,
-                "avgd_over": avgd_over,
-                "standard": std_rows,
-                "conditional": cond_blocks,
-            }
-        )
+    if ct == "custom":
+        W, c_names, err_msg = parse_custom_contrasts(custom_contrasts_item, vs, lvls)
+        if err_msg is not None:
+            return {"variables": vs, "contrast": ct, "error": err_msg, "rows": [], "coef_rows": []}
+    else:
+        built = build_contrast_matrix(lvls, ct)
+        if built is None:
+            return None
+        W, c_names = built
 
-    # 3. Contrasts (single, interaction, and custom)
-    c_out: list[dict[str, Any]] = []
-    for cs in contrasts_spec:
-        vs_raw = cs["variable"]
-        vs = [str(v) for v in vs_raw] if isinstance(vs_raw, (list, tuple)) else [str(vs_raw)]
-        ct = str(cs["contrast"])
-        if not vs or not all(v in all_valid_vars for v in vs):
-            continue
-        ell_B_list, w_W_list, combos = _rm_cell_weights_and_labels(
-            rm_factors,
-            between_factors,
-            covariates,
-            between_terms,
-            factor_levels_b,
-            cov_means,
-            vs,
-            wide_df,
-        )
-        lvls = [", ".join(c) for c in combos] if len(vs) > 1 else [c[0] for c in combos]
-
-        if ct == "custom":
-            W, c_names, err_msg = parse_custom_contrasts(custom_contrasts, vs, lvls)
-            if err_msg is not None:
-                c_out.append(
-                    {"variables": vs, "contrast": ct, "error": err_msg, "rows": [], "coef_rows": []}
-                )
-                continue
-        else:
-            built = build_contrast_matrix(lvls, ct)
-            if built is None:
-                continue
-            W, c_names = built
-
-        mu_vec = np.array(
-            [float(ell_B_list[idx] @ B_hat @ w_W_list[idx]) for idx in range(len(combos))],
-            dtype=np.float64,
-        )
-        df_cell = _rm_single_cell_df(
+    mu_vec = np.array(
+        [float(ell_B_list[idx] @ B_hat @ w_W_list[idx]) for idx in range(len(combos))],
+        dtype=np.float64,
+    )
+    df_cell = _rm_single_cell_df(
+        G_b,
+        Sigma,
+        df_err_b,
+        ell_B_list[0],
+        w_W_list[0],
+        pool_followup=pool_followup,
+        q_between=q_between,
+        ms_err_b=ms_err_b,
+        within_strata=within_strata,
+    )
+    show_custom_table = (ct == "custom") or (len(vs) > 1)
+    rows = []
+    for j, cname in enumerate(c_names):
+        w_j = W[:, j]
+        est, se, df_c = _rm_contrast_est_se_df(
+            B_hat,
             G_b,
             Sigma,
             df_err_b,
-            ell_B_list[0],
-            w_W_list[0],
+            ell_B_list,
+            w_W_list,
+            w_j,
             pool_followup=pool_followup,
             q_between=q_between,
             ms_err_b=ms_err_b,
             within_strata=within_strata,
         )
-        show_custom_table = (ct == "custom") or (len(vs) > 1)
-        rows = []
-        for j, cname in enumerate(c_names):
-            w_j = W[:, j]
-            est, se, df_c = _rm_contrast_est_se_df(
-                B_hat,
-                G_b,
-                Sigma,
-                df_err_b,
-                ell_B_list,
-                w_W_list,
-                w_j,
-                pool_followup=pool_followup,
-                q_between=q_between,
-                ms_err_b=ms_err_b,
-                within_strata=within_strata,
-            )
-            t_crit = float(stats.t.ppf(0.5 + 0.5 * c_ci_lvl, df=df_c))
-            t_val = est / se if se > 0.0 else float("nan")
-            p_val = (
-                float(2.0 * stats.t.sf(abs(t_val), df=df_c))
-                if (math.isfinite(t_val) and df_c > 0.0)
-                else float("nan")
-            )
-            d_val, _, d_lo, d_hi = eff_size_cohen_d_and_ci(
-                est,
-                se,
-                sigma_d,
-                df_err_b,
-                w_j,
-                mu_vec,
-                df_cell,
-                c_ci_lvl,
-                rescale_weights=True,
-            )
-            rows.append(
-                {
-                    "comparison": str(j + 1) if show_custom_table else cname,
-                    "estimate": est,
-                    "se": se,
-                    "df": df_c,
-                    "t_ratio": t_val,
-                    "p": p_val,
-                    "ci_lo": est - t_crit * se,
-                    "ci_hi": est + t_crit * se,
-                    "cohen_d": d_val,
-                    "cohen_d_lo": d_lo,
-                    "cohen_d_hi": d_hi,
-                }
-            )
-        coef_rows: list[dict[str, Any]] = []
-        if show_custom_table:
-            for r_i, combo in enumerate(combos):
-                cr: dict[str, Any] = {vs[v_i]: combo[v_i] for v_i in range(len(vs))}
-                for j in range(W.shape[1]):
-                    cr[f"comp_{j + 1}"] = float(W[r_i, j])
-                coef_rows.append(cr)
-        c_out.append(
+        t_val = est / se if se > 0.0 else float("nan")
+        p_val = (
+            float(2.0 * stats.t.sf(abs(t_val), df=df_c))
+            if (math.isfinite(t_val) and df_c > 0.0)
+            else float("nan")
+        )
+        d_val, _, _, _ = eff_size_cohen_d_and_ci(
+            est,
+            se,
+            sigma_d,
+            df_err_b,
+            w_j,
+            mu_vec,
+            df_cell,
+            0.95,
+            rescale_weights=True,
+        )
+        rows.append(
             {
-                "variables": vs,
-                "contrast": ct,
-                "error": None,
-                "rows": rows,
-                "coef_rows": coef_rows,
-                "n_comps": len(c_names),
+                "comparison": str(j + 1) if show_custom_table else cname,
+                "w_j": w_j.tolist(),
+                "estimate": est,
+                "se": se,
+                "df": df_c,
+                "t_ratio": t_val,
+                "p": p_val,
+                "cohen_d": d_val,
             }
         )
+    coef_rows: list[dict[str, Any]] = []
+    if show_custom_table:
+        for r_i, combo in enumerate(combos):
+            cr: dict[str, Any] = {vs[v_i]: combo[v_i] for v_i in range(len(vs))}
+            for j in range(W.shape[1]):
+                cr[f"comp_{j + 1}"] = float(W[r_i, j])
+            coef_rows.append(cr)
+    return {
+        "variables": vs,
+        "contrast": ct,
+        "error": None,
+        "rows": rows,
+        "coef_rows": coef_rows,
+        "n_comps": len(c_names),
+        "sigma_d": sigma_d,
+        "df_err_b": df_err_b,
+        "df_cell": df_cell,
+        "mu_vec": mu_vec,
+    }
 
-    return {"mm": mm_out, "ph": ph_out, "contrasts": c_out}
+
+def _finalize_rm_contrast_ci(item: dict[str, Any], c_ci_lvl: float) -> dict[str, Any]:
+    if item.get("error"):
+        return item
+    sigma_d = float(item["sigma_d"])
+    df_err_b = float(item["df_err_b"])
+    df_cell = float(item["df_cell"])
+    mu_vec = item["mu_vec"]
+    out_rows: list[dict[str, Any]] = []
+    for r in item["rows"]:
+        nr = dict(r)
+        est = float(r["estimate"])
+        se = float(r["se"])
+        df_c = float(r["df"])
+        w_j = np.asarray(r["w_j"], dtype=np.float64)
+        t_crit = float(stats.t.ppf(0.5 + 0.5 * c_ci_lvl, df=df_c))
+        _, _, d_lo, d_hi = eff_size_cohen_d_and_ci(
+            est, se, sigma_d, df_err_b, w_j, mu_vec, df_cell, c_ci_lvl, rescale_weights=True
+        )
+        nr["ci_lo"] = est - t_crit * se
+        nr["ci_hi"] = est + t_crit * se
+        nr["cohen_d_lo"] = float(d_lo)
+        nr["cohen_d_hi"] = float(d_hi)
+        out_rows.append(nr)
+    return {**item, "rows": out_rows}
 
 
 @jasp.step(cache="auto")
 def _rm_simple_effects_step(
     wide_df: pl.DataFrame,
+    full_core: dict[str, Any],
     rm_factors: list[RMFactorSpec],
     rm_cells: list[str],
     between_factors: list[str],
@@ -1413,19 +1619,8 @@ def _rm_simple_effects_step(
     mods = [mod1] + ([mod2] if mod2 else [])
     all_levels: dict[str, list[str]] = {
         **{f.name: list(f.levels) for f in rm_factors},
-        **factor_level_orders(wide_df, between_factors),
+        **full_core["factor_levels"],
     }
-    full_core = _rm_anova_core_step(
-        wide_df,
-        rm_factors,
-        rm_cells,
-        between_factors,
-        covariates,
-        within_terms,
-        between_terms,
-        sum_of_squares,
-        False,
-    )
 
     # Howell (2002) / R `.rmAnovaPooledSimpleEffectError` stratum pooling
     def _pooled_error_terms() -> tuple[float, float]:
@@ -1513,7 +1708,7 @@ def _rm_simple_effects_step(
             sub_b_terms = [
                 t for t in between_terms if not any(m in t for m in mods)
             ]
-            sub_core = _rm_anova_core_step(
+            sub_core = _rm_anova_core_impl(
                 sub_df,
                 sub_rm_factors,
                 sub_rm_cells,
@@ -1522,7 +1717,6 @@ def _rm_simple_effects_step(
                 sub_w_terms,
                 sub_b_terms,
                 sum_of_squares,
-                False,
             )
             st = next(
                 (
@@ -1546,7 +1740,7 @@ def _rm_simple_effects_step(
                 t for t in between_terms if not any(m in t for m in mods)
             ] or [[simple_factor]]
             if sub_rm_factors and rem_w_terms:
-                sub_core = _rm_anova_core_step(
+                sub_core = _rm_anova_core_impl(
                     sub_df,
                     sub_rm_factors,
                     sub_rm_cells,
@@ -1555,7 +1749,6 @@ def _rm_simple_effects_step(
                     rem_w_terms,
                     sub_b_terms,
                     sum_of_squares,
-                    False,
                 )
                 hit_b = next(
                     (b for b in sub_core["between_terms"] if term_key_canon(b["term"]) == term_key_canon([simple_factor])),
@@ -1819,7 +2012,6 @@ def anova_repeated_measures(
         w_terms,
         b_terms,
         opts.sumOfSquares,
-        opts.homogeneityTests,
     )
 
     want_gg = opts.sphericityCorrectionGreenhouseGeisser
@@ -2067,31 +2259,39 @@ def anova_repeated_measures(
             "assumptions/sphericity", "Test of Sphericity", columns=s_cols, rows=s_rows
         )
 
-    if opts.homogeneityTests and core["levene_rows"]:
-        lv_cols = [
-            jasp.TableColumn(key="cell", label="", type="string"),
-            jasp.TableColumn(key="f_val", label="F", type="number"),
-            jasp.TableColumn(key="df1", label="df1", type="int"),
-            jasp.TableColumn(key="df2", label="df2", type="int"),
-            jasp.TableColumn(key="p", label="p", type="pvalue"),
-        ]
-        if opts.vovkSellke:
-            lv_cols.append(jasp.TableColumn(key="mpr", label="VS-MPR", type="number"))
-        lk = [c.key for c in lv_cols]
-        lv_out = []
-        for r in core["levene_rows"]:
-            row = {
-                **r,
-                "cell": display_map.get(r["cell"], jg.decode_label(r["cell"])),
-                "mpr": vovk_sellke_mpr(r["p"]),
-            }
-            lv_out.append(sanitize_row({k: row.get(k) for k in lk}))
-        report.table(
-            "assumptions/levene",
-            "Test for Equality of Variances (Levene's)",
-            columns=lv_cols,
-            rows=lv_out,
+    if opts.homogeneityTests and opts.betweenSubjectFactors:
+        levene_rows = _rm_levene_step(
+            wide_df,
+            opts.repeatedMeasuresCells,
+            opts.betweenSubjectFactors,
+            opts.covariates,
+            core["factor_levels"],
         )
+        if levene_rows:
+            lv_cols = [
+                jasp.TableColumn(key="cell", label="", type="string"),
+                jasp.TableColumn(key="f_val", label="F", type="number"),
+                jasp.TableColumn(key="df1", label="df1", type="int"),
+                jasp.TableColumn(key="df2", label="df2", type="int"),
+                jasp.TableColumn(key="p", label="p", type="pvalue"),
+            ]
+            if opts.vovkSellke:
+                lv_cols.append(jasp.TableColumn(key="mpr", label="VS-MPR", type="number"))
+            lk = [c.key for c in lv_cols]
+            lv_out = []
+            for r in levene_rows:
+                row = {
+                    **r,
+                    "cell": display_map.get(r["cell"], jg.decode_label(r["cell"])),
+                    "mpr": vovk_sellke_mpr(r["p"]),
+                }
+                lv_out.append(sanitize_row({k: row.get(k) for k in lk}))
+            report.table(
+                "assumptions/levene",
+                "Test for Equality of Variances (Levene's)",
+                columns=lv_cols,
+                rows=lv_out,
+            )
 
     # ── 4. Descriptives Table (O(1) cell summary from wide_df) ──────────────
     # Build long cell summary once if needed by descriptives or plots
@@ -2200,36 +2400,115 @@ def anova_repeated_measures(
         ]
         report.table("descriptives", "Descriptives", columns=d_cols, rows=d_rows)
 
-    # ── 5. Follow-up Marginal Means, Post Hoc, Contrasts ────────────────────
+    # ── 5. Follow-up Marginal Means, Post Hoc, Contrasts (looped outside per item) ──
     contrasts_spec = [
         {"variable": c.variable, "contrast": c.contrast}
         for c in opts.contrasts
         if c.variable and c.contrast != "none"
     ]
     if opts.marginalMeanTerms or opts.postHocTerms or contrasts_spec:
-        fu = _rm_followup_step(
-            wide_df,
-            opts.repeatedMeasuresFactors,
-            opts.repeatedMeasuresCells,
-            opts.betweenSubjectFactors,
-            opts.covariates,
-            w_terms,
-            b_terms,
-            opts.sumOfSquares,
-            opts.poolErrorTermFollowup,
-            opts.marginalMeanTerms,
-            opts.marginalMeanCiCorrection,
-            opts.postHocTerms,
-            opts.postHocCiLevel,
-            opts.postHocConditionalTable,
-            contrasts_spec,
-            opts.customContrasts,
-            opts.contrastCiLevel,
-            mm_bootstrap=opts.marginalMeanBootstrap,
-            mm_bootstrap_samples=opts.marginalMeanBootstrapSamples,
-        )
-
         is_boot_mm = bool(opts.marginalMeanBootstrap)
+        boot_cores_mm: list[np.ndarray] | None = None
+        if opts.marginalMeanTerms and is_boot_mm and opts.marginalMeanBootstrapSamples >= 2:
+            boot_cores_mm = _rm_mm_bootstrap_step(
+                wide_df,
+                opts.repeatedMeasuresFactors,
+                opts.repeatedMeasuresCells,
+                opts.betweenSubjectFactors,
+                opts.covariates,
+                w_terms,
+                b_terms,
+                opts.sumOfSquares,
+                core["factor_levels"],
+                opts.marginalMeanBootstrapSamples,
+            )
+
+        mm_items: list[dict[str, Any]] = []
+        for vars_raw in opts.marginalMeanTerms:
+            mm_raw = _rm_mm_term_step(
+                core,
+                opts.repeatedMeasuresFactors,
+                opts.betweenSubjectFactors,
+                opts.covariates,
+                b_terms,
+                opts.poolErrorTermFollowup,
+                vars_raw,
+                boot_cores_mm,
+            )
+            if mm_raw is not None:
+                mm_items.append(_finalize_rm_mm_adj(mm_raw, opts.marginalMeanCiCorrection))
+
+        ph_items: list[dict[str, Any]] = []
+        for vars_raw in opts.postHocTerms:
+            ph_base = _rm_posthoc_base_step(
+                core,
+                opts.repeatedMeasuresFactors,
+                opts.betweenSubjectFactors,
+                opts.covariates,
+                b_terms,
+                opts.poolErrorTermFollowup,
+                vars_raw,
+            )
+            if ph_base is None:
+                continue
+            std_rows = _finalize_rm_posthoc_ci(ph_base, opts.postHocCiLevel)
+            cond_blocks: list[dict[str, Any]] = []
+            if opts.postHocConditionalTable and len(ph_base["vars"]) >= 2:
+                cond_raw = _rm_posthoc_cond_step(
+                    core,
+                    opts.repeatedMeasuresFactors,
+                    opts.betweenSubjectFactors,
+                    opts.covariates,
+                    b_terms,
+                    opts.poolErrorTermFollowup,
+                    vars_raw,
+                )
+                cond_blocks = _finalize_rm_posthoc_cond_ci(
+                    cond_raw, ph_base, opts.postHocCiLevel
+                )
+            ph_items.append(
+                {
+                    "vars": ph_base["vars"],
+                    "levels": ph_base["levels"],
+                    "pairs": ph_base["pairs"],
+                    "is_within": ph_base["is_within"],
+                    "n_fam": ph_base["n_fam"],
+                    "avgd_over": ph_base["avgd_over"],
+                    "standard": std_rows,
+                    "conditional": cond_blocks,
+                }
+            )
+
+        c_items: list[dict[str, Any]] = []
+        for cs in contrasts_spec:
+            vs_raw = cs["variable"]
+            vs_c = [str(v) for v in vs_raw] if isinstance(vs_raw, (list, tuple)) else [str(vs_raw)]
+            ct_c = str(cs["contrast"])
+            matched_custom = (
+                [
+                    e
+                    for e in opts.customContrasts
+                    if len(coerce_components(e.get("value"))) == len(vs_c)
+                    and set(coerce_components(e.get("value"))) == set(vs_c)
+                ]
+                if ct_c == "custom"
+                else []
+            )
+            c_raw = _rm_contrast_item_step(
+                core,
+                opts.repeatedMeasuresFactors,
+                opts.betweenSubjectFactors,
+                opts.covariates,
+                b_terms,
+                opts.poolErrorTermFollowup,
+                vs_c,
+                ct_c,
+                matched_custom,
+            )
+            if c_raw is not None:
+                c_items.append(_finalize_rm_contrast_ci(c_raw, opts.contrastCiLevel))
+
+        fu = {"mm": mm_items, "ph": ph_items, "contrasts": c_items}
         for item in fu["mm"]:
             vs = item["vars"]
             t_lbl = term_display_str(vs, display_map)
@@ -2513,6 +2792,7 @@ def anova_repeated_measures(
         use_m2 = m2 if (m2 and m2 in all_fac_cols and m2 != m1) else ""
         se_res = _rm_simple_effects_step(
             wide_df,
+            core,
             opts.repeatedMeasuresFactors,
             opts.repeatedMeasuresCells,
             opts.betweenSubjectFactors,

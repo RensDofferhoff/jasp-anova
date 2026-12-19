@@ -1085,6 +1085,120 @@ def _rm_emm_matrix(
 
 
 @jasp.step(cache="auto")
+def _anova_or_design_step(
+    df_clean: pl.DataFrame,
+    dep_col: str,
+    factor_cols: list[str],
+    factor_levels: dict[str, list[str]],
+    covs: list[str],
+    model_terms: list[list[str]],
+    wls_weights: np.ndarray | None,
+    include_intercept: bool,
+    se_type: str,
+) -> TreatmentDesign:
+    return build_treatment_design(
+        df_clean,
+        dep_col,
+        factor_cols,
+        factor_levels,
+        covs,
+        model_terms,
+        wls_weights=wls_weights,
+        include_intercept=include_intercept,
+        se_type=se_type,
+    )
+
+
+@jasp.step(cache="always")
+def _anova_or_boot_step(
+    df_clean: pl.DataFrame,
+    dep_col: str,
+    factor_cols: list[str],
+    factor_levels: dict[str, list[str]],
+    covs: list[str],
+    model_terms: list[list[str]],
+    wls_weights: np.ndarray | None,
+    include_intercept: bool,
+    se_type: str,
+    bootstrap_samples: int,
+    p_expected: int,
+) -> np.ndarray | None:
+    """Seeded unrestricted bootstrap draws for order-restricted ANOVA (`cache="always"`)."""
+    rng = np.random.default_rng(1)
+    n = df_clean.height
+    draws: list[np.ndarray] = []
+    for b in range(bootstrap_samples):
+        if b % 50 == 0:
+            jasp.check_cancelled()
+        idx = rng.integers(0, n, size=n)
+        df_b = df_clean[idx.tolist()]
+        w_b = wls_weights[idx] if wls_weights is not None else None
+        try:
+            des_b = build_treatment_design(
+                df_b,
+                dep_col,
+                factor_cols,
+                factor_levels,
+                covs,
+                model_terms,
+                wls_weights=w_b,
+                include_intercept=include_intercept,
+                se_type=se_type,
+            )
+            if len(des_b.beta_unc) == p_expected:
+                draws.append(des_b.beta_unc)
+        except Exception:
+            continue
+    return np.vstack(draws) if draws else None
+
+
+@jasp.step(cache="auto")
+def _anova_or_single_model_step(
+    design: TreatmentDesign,
+    syntax: str,
+) -> dict[str, Any]:
+    """Fit one restricted ANOVA model by syntax only (zero UI name/display/comparison args)."""
+    try:
+        rfit = fit_restricted_ols("_model", syntax, design)
+    except Exception as exc:
+        return {"error": str(exc)}
+    iht_rows = [sanitize_row(r) for r in compute_iht_rows(rfit, design)]
+    return {
+        "error": None,
+        "loglik": float(rfit.loglik),
+        "penalty": float(rfit.penalty),
+        "goric": -2.0 * (float(rfit.loglik) - float(rfit.penalty)),
+        "beta_r": rfit.beta_r,
+        "amat": rfit.amat,
+        "rhs": rfit.rhs,
+        "wt_bar": rfit.wt_bar,
+        "rank_ineq": rfit.rank_ineq,
+        "neq": rfit.neq,
+        "iht_rows": iht_rows,
+    }
+
+
+@jasp.step(cache="auto")
+def _anova_or_model_boot_step(
+    design: TreatmentDesign,
+    boot_betas: np.ndarray,
+    amat: np.ndarray,
+    rhs: np.ndarray,
+    neq: int,
+) -> np.ndarray | None:
+    """Project unrestricted bootstrap draws onto one restricted model's constraint set."""
+    r_list: list[np.ndarray] = []
+    for b_idx, b_vec in enumerate(boot_betas):
+        if b_idx % 50 == 0:
+            jasp.check_cancelled()
+        try:
+            br, _ = solve_constrained_qp(b_vec, design.cov_xtx, amat, rhs, neq)
+            r_list.append(br)
+        except Exception:
+            continue
+    return np.vstack(r_list) if r_list else None
+
+
 def run_anova_order_restrictions_step(
     df_clean: pl.DataFrame,
     dep_col: str,
@@ -1106,17 +1220,17 @@ def run_anova_order_restrictions_step(
     for_all_iht: bool,
     for_all_mm: bool,
 ) -> dict[str, Any]:
-    """Fit all order-restricted ANOVA/ANCOVA models, GORIC comparison, IHT, and EMMs."""
-    design = build_treatment_design(
+    """Fit all order-restricted ANOVA/ANCOVA models with per-model & bootstrap step caching."""
+    design = _anova_or_design_step(
         df_clean,
         dep_col,
         factor_cols,
         factor_levels,
         covs,
         model_terms,
-        wls_weights=wls_weights,
-        include_intercept=include_intercept,
-        se_type=se_type,
+        wls_weights,
+        include_intercept,
+        se_type,
     )
     avail_coefs = [aor_rename_coef(nm) for nm in design.coef_names]
 
@@ -1126,34 +1240,25 @@ def run_anova_order_restrictions_step(
     if not active_models:
         return {"available_coefs": avail_coefs, "fitted": [], "failed": []}
 
-    # Optional nonparametric bootstrap of unrestricted beta_u
+    need_any_boot = bool(bootstrap) and any(
+        bool(m_opt.get("summary") or for_all_summary) or bool(m_opt.get("marginalMean") or for_all_mm)
+        for m_opt in active_models
+    )
     boot_betas: np.ndarray | None = None
-    if bootstrap:
-        rng = np.random.default_rng(1)
-        n = df_clean.height
-        draws: list[np.ndarray] = []
-        for _ in range(bootstrap_samples):
-            idx = rng.integers(0, n, size=n)
-            df_b = df_clean[idx.tolist()]
-            w_b = wls_weights[idx] if wls_weights is not None else None
-            try:
-                des_b = build_treatment_design(
-                    df_b,
-                    dep_col,
-                    factor_cols,
-                    factor_levels,
-                    covs,
-                    model_terms,
-                    wls_weights=w_b,
-                    include_intercept=include_intercept,
-                    se_type=se_type,
-                )
-                if len(des_b.beta_unc) == len(design.beta_unc):
-                    draws.append(des_b.beta_unc)
-            except Exception:
-                continue
-        if draws:
-            boot_betas = np.vstack(draws)
+    if need_any_boot:
+        boot_betas = _anova_or_boot_step(
+            df_clean,
+            dep_col,
+            factor_cols,
+            factor_levels,
+            covs,
+            model_terms,
+            wls_weights,
+            include_intercept,
+            se_type,
+            int(bootstrap_samples),
+            len(design.beta_unc),
+        )
 
     q_lo = (1.0 - float(bootstrap_ci_level)) / 2.0
     q_hi = 1.0 - q_lo
@@ -1168,26 +1273,19 @@ def run_anova_order_restrictions_step(
         want_iht = bool(m_opt.get("informedHypothesisTest") or for_all_iht)
         want_mm = bool(m_opt.get("marginalMean") or for_all_mm)
 
-        try:
-            rfit = fit_restricted_ols(m_name, syntax, design)
-        except Exception as exc:
-            failed.append({"name": m_name, "error": str(exc)})
+        m_res = _anova_or_single_model_step(design, syntax)
+        if m_res.get("error"):
+            failed.append({"name": m_name, "error": str(m_res["error"])})
             continue
 
-        # Restricted bootstrap draws if enabled
+        beta_r = m_res["beta_r"]
+        amat = m_res["amat"]
+        rhs = m_res["rhs"]
+        neq = int(m_res["neq"])
+
         boot_r: np.ndarray | None = None
         if boot_betas is not None and (want_sum or want_mm):
-            r_list = []
-            for b_vec in boot_betas:
-                try:
-                    br, _ = solve_constrained_qp(
-                        b_vec, design.cov_xtx, rfit.amat, rfit.rhs, rfit.neq
-                    )
-                    r_list.append(br)
-                except Exception:
-                    continue
-            if r_list:
-                boot_r = np.vstack(r_list)
+            boot_r = _anova_or_model_boot_step(design, boot_betas, amat, rhs, neq)
 
         # Coefficients table
         coef_rows: list[dict[str, Any]] = []
@@ -1211,7 +1309,7 @@ def run_anova_order_restrictions_step(
         else:
             ses = np.sqrt(np.maximum(np.diag(design.cov_unc), 0.0))
             for c_i, nm in enumerate(avail_coefs):
-                est = float(rfit.beta_r[c_i])
+                est = float(beta_r[c_i])
                 se = float(ses[c_i])
                 t_val = est / se if se > 0.0 else float("nan")
                 p_val = 2.0 * float(stats.t.sf(abs(t_val), design.df_res)) if math.isfinite(t_val) else float("nan")
@@ -1221,13 +1319,12 @@ def run_anova_order_restrictions_step(
 
         # Restriction matrix rows
         rmat_rows: list[dict[str, Any]] = []
-        for r_i in range(rfit.amat.shape[0]):
-            row = {f"coef{c_i + 1}": float(rfit.amat[r_i, c_i]) for c_i in range(len(avail_coefs))}
-            row["rhs"] = float(rfit.rhs[r_i])
+        for r_i in range(amat.shape[0]):
+            row = {f"coef{c_i + 1}": float(amat[r_i, c_i]) for c_i in range(len(avail_coefs))}
+            row["rhs"] = float(rhs[r_i])
             rmat_rows.append(sanitize_row(row))
 
-        # IHT
-        iht_rows = [sanitize_row(r) for r in compute_iht_rows(rfit, design)] if want_iht else []
+        iht_rows = list(m_res["iht_rows"]) if want_iht else []
 
         # Marginal means
         mm_tables: list[dict[str, Any]] = []
@@ -1256,7 +1353,7 @@ def run_anova_order_restrictions_step(
                             )
                         )
                 else:
-                    est_m = L_grid @ rfit.beta_r
+                    est_m = L_grid @ beta_r
                     vc_m = L_grid @ design.cov_unc @ L_grid.T
                     se_m = np.sqrt(np.maximum(np.diag(vc_m), 0.0))
                     for g_i, lbl in enumerate(lbl_rows):
@@ -1278,15 +1375,15 @@ def run_anova_order_restrictions_step(
                 "want_summary": want_sum,
                 "want_iht": want_iht,
                 "want_mm": want_mm,
-                "loglik": float(rfit.loglik),
-                "penalty": float(rfit.penalty),
-                "goric": -2.0 * (float(rfit.loglik) - float(rfit.penalty)),
-                "beta_r": rfit.beta_r.tolist(),
-                "amat": rfit.amat.tolist(),
-                "rhs": rfit.rhs.tolist(),
-                "wt_bar": rfit.wt_bar.tolist(),
-                "rank_ineq": rfit.rank_ineq,
-                "neq": rfit.neq,
+                "loglik": float(m_res["loglik"]),
+                "penalty": float(m_res["penalty"]),
+                "goric": float(m_res["goric"]),
+                "beta_r": beta_r.tolist(),
+                "amat": amat.tolist(),
+                "rhs": rhs.tolist(),
+                "wt_bar": m_res["wt_bar"].tolist(),
+                "rank_ineq": m_res["rank_ineq"],
+                "neq": neq,
                 "coef_rows": coef_rows,
                 "rmat_rows": rmat_rows,
                 "iht_rows": iht_rows,
@@ -1445,6 +1542,114 @@ def _mvn_loglik(theta: np.ndarray, theta_u: np.ndarray, V: np.ndarray) -> float:
 
 
 @jasp.step(cache="auto")
+def _rm_or_unrestricted_step(
+    df_clean: pl.DataFrame,
+    rm_cells: list[str],
+    between_cols: list[str],
+    between_levels: dict[str, list[str]],
+    between_terms: list[list[str]],
+    include_intercept: bool,
+) -> dict[str, Any]:
+    theta_u, V_u, raw_names, bet_design = _fit_rm_multivariate_unrestricted(
+        df_clean, rm_cells, between_cols, between_levels, between_terms, include_intercept
+    )
+    return {
+        "theta_u": theta_u,
+        "V_u": V_u,
+        "V_inv": np.linalg.pinv(V_u),
+        "raw_names": raw_names,
+        "bet_design": bet_design,
+    }
+
+
+@jasp.step(cache="always")
+def _rm_or_boot_step(
+    df_clean: pl.DataFrame,
+    rm_cells: list[str],
+    between_cols: list[str],
+    between_levels: dict[str, list[str]],
+    between_terms: list[list[str]],
+    include_intercept: bool,
+    bootstrap_samples: int,
+    p_expected: int,
+) -> list[tuple[np.ndarray, np.ndarray]]:
+    """Seeded unrestricted multivariate bootstrap draws for RM order restrictions (`cache="always"`)."""
+    rng = np.random.default_rng(1)
+    n = df_clean.height
+    boot_thetas: list[tuple[np.ndarray, np.ndarray]] = []
+    for b in range(bootstrap_samples):
+        if b % 50 == 0:
+            jasp.check_cancelled()
+        idx = rng.integers(0, n, size=n)
+        df_b = df_clean[idx.tolist()]
+        try:
+            th_b, V_b, _, _ = _fit_rm_multivariate_unrestricted(
+                df_b,
+                rm_cells,
+                between_cols,
+                between_levels,
+                between_terms,
+                include_intercept,
+            )
+            if len(th_b) == p_expected:
+                boot_thetas.append((th_b, np.linalg.pinv(V_b)))
+        except Exception:
+            continue
+    return boot_thetas
+
+
+@jasp.step(cache="auto")
+def _rm_or_single_model_step(
+    unres: dict[str, Any],
+    syntax: str,
+) -> dict[str, Any]:
+    """Fit one RM order-restricted model by syntax only (zero UI name/display/comparison args)."""
+    theta_u = unres["theta_u"]
+    V_u = unres["V_u"]
+    V_inv = unres["V_inv"]
+    raw_names = unres["raw_names"]
+    try:
+        amat, rhs, neq = parse_restriction_syntax(syntax, raw_names)
+        theta_r, _ = solve_constrained_qp(theta_u, V_inv, amat, rhs, neq)
+        ll = _mvn_loglik(theta_r, theta_u, V_u)
+        wt_bar, rank_iq = compute_chibar_weights(amat, neq, V_inv)
+        pt = compute_penalty_goric(len(theta_u), neq, wt_bar, rank_iq, add_sigma=False)
+    except Exception as exc:
+        return {"error": str(exc)}
+    return {
+        "error": None,
+        "loglik": float(ll),
+        "penalty": float(pt),
+        "gorica": -2.0 * (float(ll) - float(pt)),
+        "theta_r": theta_r,
+        "amat": amat,
+        "rhs": rhs,
+        "wt_bar": wt_bar,
+        "rank_ineq": rank_iq,
+        "neq": neq,
+    }
+
+
+@jasp.step(cache="auto")
+def _rm_or_model_boot_step(
+    boot_thetas: list[tuple[np.ndarray, np.ndarray]],
+    amat: np.ndarray,
+    rhs: np.ndarray,
+    neq: int,
+) -> np.ndarray | None:
+    """Project RM unrestricted bootstrap draws onto one restricted model's constraint set."""
+    r_list: list[np.ndarray] = []
+    for b_idx, (th_b, Vb_inv) in enumerate(boot_thetas):
+        if b_idx % 50 == 0:
+            jasp.check_cancelled()
+        try:
+            br, _ = solve_constrained_qp(th_b, Vb_inv, amat, rhs, neq)
+            r_list.append(br)
+        except Exception:
+            continue
+    return np.vstack(r_list) if r_list else None
+
+
 def run_rm_order_restrictions_step(
     df_clean: pl.DataFrame,
     rm_cells: list[str],
@@ -1463,12 +1668,16 @@ def run_rm_order_restrictions_step(
     for_all_summary: bool,
     for_all_mm: bool,
 ) -> dict[str, Any]:
-    """Fit RM-ANOVA order-restricted hypotheses using GORICA."""
-    theta_u, V_u, raw_names, bet_design = _fit_rm_multivariate_unrestricted(
+    """Fit RM-ANOVA order-restricted hypotheses using GORICA with per-model & bootstrap step caching."""
+    unres = _rm_or_unrestricted_step(
         df_clean, rm_cells, between_cols, between_levels, between_terms, include_intercept
     )
+    theta_u = unres["theta_u"]
+    V_u = unres["V_u"]
+    V_inv = unres["V_inv"]
+    raw_names = unres["raw_names"]
+    bet_design = unres["bet_design"]
     avail_coefs = [aor_rename_coef(nm) for nm in raw_names]
-    V_inv = np.linalg.pinv(V_u)
 
     active_models = [
         m for m in (restricted_models or []) if str(m.get("syntax", "")).strip()
@@ -1476,26 +1685,22 @@ def run_rm_order_restrictions_step(
     if not active_models:
         return {"available_coefs": avail_coefs, "fitted": [], "failed": []}
 
+    need_any_boot = bool(bootstrap) and any(
+        bool(m_opt.get("summary") or for_all_summary) or bool(m_opt.get("marginalMean") or for_all_mm)
+        for m_opt in active_models
+    )
     boot_thetas: list[tuple[np.ndarray, np.ndarray]] = []
-    if bootstrap:
-        rng = np.random.default_rng(1)
-        n = df_clean.height
-        for _ in range(bootstrap_samples):
-            idx = rng.integers(0, n, size=n)
-            df_b = df_clean[idx.tolist()]
-            try:
-                th_b, V_b, _, _ = _fit_rm_multivariate_unrestricted(
-                    df_b,
-                    rm_cells,
-                    between_cols,
-                    between_levels,
-                    between_terms,
-                    include_intercept,
-                )
-                if len(th_b) == len(theta_u):
-                    boot_thetas.append((th_b, np.linalg.pinv(V_b)))
-            except Exception:
-                continue
+    if need_any_boot:
+        boot_thetas = _rm_or_boot_step(
+            df_clean,
+            rm_cells,
+            between_cols,
+            between_levels,
+            between_terms,
+            include_intercept,
+            int(bootstrap_samples),
+            len(theta_u),
+        )
 
     q_lo = (1.0 - float(bootstrap_ci_level)) / 2.0
     q_hi = 1.0 - q_lo
@@ -1509,27 +1714,19 @@ def run_rm_order_restrictions_step(
         want_sum = bool(m_opt.get("summary") or for_all_summary)
         want_mm = bool(m_opt.get("marginalMean") or for_all_mm)
 
-        try:
-            amat, rhs, neq = parse_restriction_syntax(syntax, raw_names)
-            theta_r, _ = solve_constrained_qp(theta_u, V_inv, amat, rhs, neq)
-            ll = _mvn_loglik(theta_r, theta_u, V_u)
-            wt_bar, rank_iq = compute_chibar_weights(amat, neq, V_inv)
-            pt = compute_penalty_goric(len(theta_u), neq, wt_bar, rank_iq, add_sigma=False)
-        except Exception as exc:
-            failed.append({"name": m_name, "error": str(exc)})
+        m_res = _rm_or_single_model_step(unres, syntax)
+        if m_res.get("error"):
+            failed.append({"name": m_name, "error": str(m_res["error"])})
             continue
+
+        theta_r = m_res["theta_r"]
+        amat = m_res["amat"]
+        rhs = m_res["rhs"]
+        neq = int(m_res["neq"])
 
         boot_r: np.ndarray | None = None
         if boot_thetas and (want_sum or want_mm):
-            r_list = []
-            for th_b, Vb_inv in boot_thetas:
-                try:
-                    br, _ = solve_constrained_qp(th_b, Vb_inv, amat, rhs, neq)
-                    r_list.append(br)
-                except Exception:
-                    continue
-            if r_list:
-                boot_r = np.vstack(r_list)
+            boot_r = _rm_or_model_boot_step(boot_thetas, amat, rhs, neq)
 
         coef_rows: list[dict[str, Any]] = []
         if boot_r is not None:
@@ -1605,14 +1802,14 @@ def run_rm_order_restrictions_step(
                 "name": m_name,
                 "want_summary": want_sum,
                 "want_mm": want_mm,
-                "loglik": float(ll),
-                "penalty": float(pt),
-                "gorica": -2.0 * (float(ll) - float(pt)),
+                "loglik": float(m_res["loglik"]),
+                "penalty": float(m_res["penalty"]),
+                "gorica": float(m_res["gorica"]),
                 "theta_r": theta_r.tolist(),
                 "amat": amat.tolist(),
                 "rhs": rhs.tolist(),
-                "wt_bar": wt_bar.tolist(),
-                "rank_ineq": rank_iq,
+                "wt_bar": m_res["wt_bar"].tolist(),
+                "rank_ineq": m_res["rank_ineq"],
                 "neq": neq,
                 "coef_rows": coef_rows,
                 "rmat_rows": rmat_rows,

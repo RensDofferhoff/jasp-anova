@@ -24,6 +24,7 @@ from ._common import (
     build_design_matrix,
     build_display_map,
     clean_slug,
+    coerce_components,
     coerce_contrasts,
     coerce_model_terms,
     coerce_single_str,
@@ -37,7 +38,7 @@ from ._common import (
     emit_anova_common_plots,
     eta_ci_from_es,
     factor_level_orders,
-    kruskal_effect_size_boot_ci,
+    kruskal_wallis_stat,
     make_footnotes,
     mann_whitney_rank_biserial,
     normalize_ci_level,
@@ -613,133 +614,14 @@ def _anova_core_step(
     term_comps: list[list[str]],
     sum_of_squares: str,
     wls_col: str,
-    want_none: bool,
-    want_brown: bool,
-    want_welch: bool,
-    want_levene: bool,
 ) -> dict[str, Any]:
+    """Pure linear model fit and Type I/II/III sums of squares (no Levene/Welch/BF)."""
     factor_cols = list(dict.fromkeys([*fixed_factors, *random_factors]))
     fit = _fit_linear_model_and_ss(
         df, dep_col, factor_cols, cov_cols, term_comps, sum_of_squares, wls_col=wls_col
     )
-
-    # One-way Welch & Brown-Forsythe corrections
-    oneway_corrections: list[tuple[str, list[dict[str, Any]]]] = []
-    welch_zero_var_factor: str | None = None
-    welch_zero_var_levels: list[str] = []
-    if want_none:
-        oneway_corrections.append(("None", fit["term_rows"]))
-
-    if (want_brown or want_welch) and len(term_comps) == 1 and len(term_comps[0]) == 1:
-        f_col = term_comps[0][0]
-        if f_col in factor_cols:
-            y_arr = np.asarray(df.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
-            g_arr = df.get_column(f_col).cast(pl.String).to_numpy()
-            lvls = fit["factor_levels"][f_col]
-            ns = np.array([float(np.sum(g_arr == lv)) for lv in lvls])
-            means = np.array([float(np.mean(y_arr[g_arr == lv])) for lv in lvls])
-            vars_g = np.array([float(np.var(y_arr[g_arr == lv], ddof=1)) for lv in lvls])
-            k = len(lvls)
-            base_row = fit["term_rows"][0]
-
-            if want_brown:
-                N = float(np.sum(ns))
-                y_bar = float(np.sum(ns * means) / N)
-                num = float(np.sum(ns * (means - y_bar) ** 2))
-                c_i = (1.0 - ns / N) * vars_g
-                denom = float(np.sum(c_i))
-                f_bf = num / denom if denom > 0.0 else float("nan")
-                df1_bf = float(k - 1)
-                denom_df2 = float(np.sum((c_i * c_i) / np.maximum(ns - 1.0, 1.0)))
-                df2_bf = (denom * denom) / denom_df2 if denom_df2 > 0.0 else float("nan")
-                p_bf = (
-                    float(stats.f.sf(f_bf, df1_bf, df2_bf))
-                    if (math.isfinite(f_bf) and math.isfinite(df2_bf))
-                    else float("nan")
-                )
-                bf_row = {
-                    **base_row,
-                    "df": df1_bf,
-                    "mean_sq": float(base_row["sum_sq"]) / df1_bf,
-                    "f_val": f_bf,
-                    "p": p_bf,
-                }
-                oneway_corrections.append(("Brown-Forsythe", [bf_row], df2_bf))  # type: ignore[arg-type]
-
-            if want_welch:
-                zero_lvls = [
-                    lvls[idx]
-                    for idx, vv in enumerate(vars_g)
-                    if not math.isfinite(float(vv)) or float(vv) <= 0.0
-                ]
-                df1_w = float(k - 1)
-                if zero_lvls:
-                    welch_zero_var_factor = f_col
-                    welch_zero_var_levels = zero_lvls
-                    df2_w = float("nan")
-                    f_w = float("nan")
-                    p_w = float("nan")
-                else:
-                    w_g = ns / vars_g
-                    W_sum = float(np.sum(w_g))
-                    y_w = float(np.sum(w_g * means) / W_sum)
-                    term_lam = float(np.sum(((1.0 - w_g / W_sum) ** 2) / np.maximum(ns - 1.0, 1.0)))
-                    df2_w = (k * k - 1.0) / (3.0 * term_lam) if term_lam > 0.0 else float("nan")
-                    f_w = (
-                        (np.sum(w_g * (means - y_w) ** 2) / df1_w)
-                        / (1.0 + (2.0 * (k - 2.0) / (k * k - 1.0)) * term_lam)
-                        if k >= 2
-                        else float("nan")
-                    )
-                    p_w = (
-                        float(stats.f.sf(f_w, df1_w, df2_w))
-                        if (math.isfinite(f_w) and math.isfinite(df2_w))
-                        else float("nan")
-                    )
-                w_row = {
-                    **base_row,
-                    "df": df1_w,
-                    "mean_sq": float(base_row["sum_sq"]) / df1_w,
-                    "f_val": float(f_w),
-                    "p": p_w,
-                }
-                oneway_corrections.append(("Welch", [w_row], df2_w))  # type: ignore[arg-type]
-
-    # Levene's test on |raw_residuals| across fixed factor combinations
-    levene: dict[str, float] | None = None
-    if want_levene and fixed_factors:
-        abs_res = np.abs(fit["raw_residuals"])
-        cell_keys = df.select(
-            pl.concat_str([pl.col(c).cast(pl.String) for c in fixed_factors], separator="\x1f").alias("__cell")
-        ).get_column("__cell")
-        lv_df = pl.DataFrame({"__y": abs_res, "__cell": cell_keys})
-        agg = lv_df.group_by("__cell", maintain_order=False).agg(
-            n=pl.len(), mean=pl.col("__y").mean(), ss=((pl.col("__y") - pl.col("__y").mean()) ** 2).sum()
-        )
-        n_tot = len(abs_res)
-        k_cells = agg.height
-        if k_cells >= 2 and n_tot > k_cells:
-            grand = float(np.mean(abs_res))
-            ss_between = float(
-                sum(float(r["n"]) * (float(r["mean"]) - grand) ** 2 for r in agg.iter_rows(named=True))
-            )
-            ss_within = float(sum(float(r["ss"]) for r in agg.iter_rows(named=True)))
-            df1_l = float(k_cells - 1)
-            df2_l = float(n_tot - k_cells)
-            f_l = (ss_between / df1_l) / (ss_within / df2_l) if ss_within > 0.0 else float("nan")
-            p_l = float(stats.f.sf(f_l, df1_l, df2_l)) if math.isfinite(f_l) else float("nan")
-            levene = {"f_val": f_l, "df1": df1_l, "df2": df2_l, "p": p_l}
-
-    # Normalize oneway_corrections to (corr_name, rows, df_res_override)
-    blocks: list[tuple[str, list[dict[str, Any]], float]] = []
-    for item in oneway_corrections:
-        if len(item) == 2:
-            blocks.append((item[0], item[1], fit["df_res"]))
-        else:
-            blocks.append((item[0], item[1], item[2]))  # type: ignore[misc]
-
     return {
-        "blocks": blocks,
+        "term_rows": fit["term_rows"],
         "ss_res": fit["ss_res"],
         "df_res": fit["df_res"],
         "ms_res": fit["ms_res"],
@@ -753,10 +635,135 @@ def _anova_core_step(
         "factor_levels": fit["factor_levels"],
         "cov_means": fit["cov_means"],
         "n_obs": fit["n_obs"],
-        "levene": levene,
-        "welch_zero_var_factor": welch_zero_var_factor,
-        "welch_zero_var_levels": welch_zero_var_levels,
     }
+
+
+@jasp.step(cache="auto")
+def _anova_brown_forsythe_step(
+    df_sub: pl.DataFrame,
+    dep_col: str,
+    f_col: str,
+    lvls: list[str],
+    base_row: dict[str, Any],
+) -> tuple[str, list[dict[str, Any]], float]:
+    """One-way Brown-Forsythe homogeneity correction."""
+    y_arr = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    g_arr = df_sub.get_column(f_col).cast(pl.String).to_numpy()
+    ns = np.array([float(np.sum(g_arr == lv)) for lv in lvls])
+    means = np.array([float(np.mean(y_arr[g_arr == lv])) for lv in lvls])
+    vars_g = np.array([float(np.var(y_arr[g_arr == lv], ddof=1)) for lv in lvls])
+    k = len(lvls)
+    N = float(np.sum(ns))
+    y_bar = float(np.sum(ns * means) / N)
+    num = float(np.sum(ns * (means - y_bar) ** 2))
+    c_i = (1.0 - ns / N) * vars_g
+    denom = float(np.sum(c_i))
+    f_bf = num / denom if denom > 0.0 else float("nan")
+    df1_bf = float(k - 1)
+    denom_df2 = float(np.sum((c_i * c_i) / np.maximum(ns - 1.0, 1.0)))
+    df2_bf = (denom * denom) / denom_df2 if denom_df2 > 0.0 else float("nan")
+    p_bf = (
+        float(stats.f.sf(f_bf, df1_bf, df2_bf))
+        if (math.isfinite(f_bf) and math.isfinite(df2_bf))
+        else float("nan")
+    )
+    bf_row = {
+        **base_row,
+        "df": df1_bf,
+        "mean_sq": float(base_row["sum_sq"]) / df1_bf,
+        "f_val": f_bf,
+        "p": p_bf,
+    }
+    return ("Brown-Forsythe", [bf_row], df2_bf)
+
+
+@jasp.step(cache="auto")
+def _anova_welch_step(
+    df_sub: pl.DataFrame,
+    dep_col: str,
+    f_col: str,
+    lvls: list[str],
+    base_row: dict[str, Any],
+) -> tuple[tuple[str, list[dict[str, Any]], float], str | None, list[str]]:
+    """One-way Welch homogeneity correction."""
+    y_arr = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    g_arr = df_sub.get_column(f_col).cast(pl.String).to_numpy()
+    ns = np.array([float(np.sum(g_arr == lv)) for lv in lvls])
+    means = np.array([float(np.mean(y_arr[g_arr == lv])) for lv in lvls])
+    vars_g = np.array([float(np.var(y_arr[g_arr == lv], ddof=1)) for lv in lvls])
+    k = len(lvls)
+    zero_lvls = [
+        lvls[idx]
+        for idx, vv in enumerate(vars_g)
+        if not math.isfinite(float(vv)) or float(vv) <= 0.0
+    ]
+    df1_w = float(k - 1)
+    welch_zero_var_factor: str | None = None
+    welch_zero_var_levels: list[str] = []
+    if zero_lvls:
+        welch_zero_var_factor = f_col
+        welch_zero_var_levels = zero_lvls
+        df2_w = float("nan")
+        f_w = float("nan")
+        p_w = float("nan")
+    else:
+        w_g = ns / vars_g
+        W_sum = float(np.sum(w_g))
+        y_w = float(np.sum(w_g * means) / W_sum)
+        term_lam = float(np.sum(((1.0 - w_g / W_sum) ** 2) / np.maximum(ns - 1.0, 1.0)))
+        df2_w = (k * k - 1.0) / (3.0 * term_lam) if term_lam > 0.0 else float("nan")
+        f_w = (
+            (np.sum(w_g * (means - y_w) ** 2) / df1_w)
+            / (1.0 + (2.0 * (k - 2.0) / (k * k - 1.0)) * term_lam)
+            if k >= 2
+            else float("nan")
+        )
+        p_w = (
+            float(stats.f.sf(f_w, df1_w, df2_w))
+            if (math.isfinite(f_w) and math.isfinite(df2_w))
+            else float("nan")
+        )
+    w_row = {
+        **base_row,
+        "df": df1_w,
+        "mean_sq": float(base_row["sum_sq"]) / df1_w,
+        "f_val": float(f_w),
+        "p": p_w,
+    }
+    return (("Welch", [w_row], df2_w), welch_zero_var_factor, welch_zero_var_levels)
+
+
+@jasp.step(cache="auto")
+def _anova_levene_step(
+    df_facs: pl.DataFrame,
+    raw_residuals: np.ndarray,
+    fixed_factors: list[str],
+) -> dict[str, float] | None:
+    """Levene's test on |raw_residuals| across fixed factor combinations."""
+    if not fixed_factors:
+        return None
+    abs_res = np.abs(raw_residuals)
+    cell_keys = df_facs.select(
+        pl.concat_str([pl.col(c).cast(pl.String) for c in fixed_factors], separator="\x1f").alias("__cell")
+    ).get_column("__cell")
+    lv_df = pl.DataFrame({"__y": abs_res, "__cell": cell_keys})
+    agg = lv_df.group_by("__cell", maintain_order=False).agg(
+        n=pl.len(), mean=pl.col("__y").mean(), ss=((pl.col("__y") - pl.col("__y").mean()) ** 2).sum()
+    )
+    n_tot = len(abs_res)
+    k_cells = agg.height
+    if k_cells >= 2 and n_tot > k_cells:
+        grand = float(np.mean(abs_res))
+        ss_between = float(
+            sum(float(r["n"]) * (float(r["mean"]) - grand) ** 2 for r in agg.iter_rows(named=True))
+        )
+        ss_within = float(sum(float(r["ss"]) for r in agg.iter_rows(named=True)))
+        df1_l = float(k_cells - 1)
+        df2_l = float(n_tot - k_cells)
+        f_l = (ss_between / df1_l) / (ss_within / df2_l) if ss_within > 0.0 else float("nan")
+        p_l = float(stats.f.sf(f_l, df1_l, df2_l)) if math.isfinite(f_l) else float("nan")
+        return {"f_val": f_l, "df1": df1_l, "df2": df2_l, "p": p_l}
+    return None
 
 
 @jasp.step(cache="auto")
@@ -773,123 +780,20 @@ def _anova_independence_step(
     )
 
 
-@jasp.step(cache="auto")
-def _anova_contrasts_step(
+@jasp.step(cache="always")
+def _anova_bootstrap_fits_step(
     df: pl.DataFrame,
     dep_col: str,
     factor_cols: list[str],
     cov_cols: list[str],
     term_comps: list[list[str]],
-    wls_col: str,
-    contrasts_spec: list[dict[str, Any]],
-    custom_contrasts: list[Any],
-    ci_level: float,
     sum_of_squares: str,
-) -> list[dict[str, Any]]:
-    fit = _fit_linear_model_and_ss(
-        df, dep_col, factor_cols, cov_cols, term_comps, sum_of_squares, wls_col=wls_col, compute_ss=False
-    )
-    beta = fit["beta"]
-    cov_beta = fit["cov_beta"]
-    df_res = fit["df_res"]
-    sigma = fit["sigma"]
-    t_crit = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=df_res))
-
-    out: list[dict[str, Any]] = []
-    for cs in contrasts_spec:
-        vs_raw = cs["variable"]
-        vs = [str(v) for v in vs_raw] if isinstance(vs_raw, (list, tuple)) else [str(vs_raw)]
-        ct = str(cs["contrast"])
-        if not vs or not all(v in fit["factor_levels"] for v in vs):
-            continue
-
-        L_em, combos = _reference_grid_contrasts(
-            factor_cols,
-            cov_cols,
-            term_comps,
-            fit["factor_levels"],
-            fit["cov_means"],
-            vs,
-        )
-        lvls = fit["factor_levels"][vs[0]] if len(vs) == 1 else [", ".join(c) for c in combos]
-
-        if ct == "custom":
-            W, c_names, err_msg = parse_custom_contrasts(custom_contrasts, vs, lvls)
-            if err_msg is not None:
-                out.append({"variables": vs, "contrast": ct, "error": err_msg, "rows": [], "coef_rows": []})
-                continue
-        else:
-            built = build_contrast_matrix(lvls, ct)
-            if built is None:
-                continue
-            W, c_names = built
-
-        mu_vec = L_em @ beta
-        rows: list[dict[str, Any]] = []
-        show_custom_table = (ct == "custom") or (len(vs) > 1)
-        for j, cname in enumerate(c_names):
-            w_j = W[:, j]
-            c_vec = w_j @ L_em
-            est = float(c_vec @ beta)
-            se = math.sqrt(max(float(c_vec @ cov_beta @ c_vec), 0.0))
-            t_val = est / se if se > 0.0 else float("nan")
-            p_val = float(2.0 * stats.t.sf(abs(t_val), df=df_res)) if math.isfinite(t_val) else float("nan")
-            d_val, _, d_lo, d_hi = eff_size_cohen_d_and_ci(
-                est, se, sigma, df_res, w_j, mu_vec, df_res, ci_level, rescale_weights=True
-            )
-            rows.append(
-                {
-                    "comparison": str(j + 1) if show_custom_table else cname,
-                    "estimate": est,
-                    "se": se,
-                    "df": df_res,
-                    "t_ratio": t_val,
-                    "p": p_val,
-                    "ci_lo": est - t_crit * se,
-                    "ci_hi": est + t_crit * se,
-                    "cohen_d": d_val,
-                    "cohen_d_lo": d_lo,
-                    "cohen_d_hi": d_hi,
-                }
-            )
-
-        coef_rows: list[dict[str, Any]] = []
-        if show_custom_table:
-            for r_i, combo in enumerate(combos):
-                cr: dict[str, Any] = {vs[v_i]: combo[v_i] for v_i in range(len(vs))}
-                for j in range(W.shape[1]):
-                    cr[f"comp_{j + 1}"] = float(W[r_i, j])
-                coef_rows.append(cr)
-
-        out.append(
-            {
-                "variables": vs,
-                "contrast": ct,
-                "error": None,
-                "rows": rows,
-                "coef_rows": coef_rows,
-                "n_comps": len(c_names),
-            }
-        )
-    return out
-
-
-@jasp.step(cache="auto")
-def _anova_marginal_means_step(
-    df: pl.DataFrame,
-    dep_col: str,
-    factor_cols: list[str],
-    cov_cols: list[str],
-    term_comps: list[list[str]],
     wls_col: str,
-    mm_terms: list[list[str]],
-    adj_method: str,
-    ci_level: float,
-    sum_of_squares: str,
-    bootstrap: bool = False,
-    bootstrap_samples: int = 1000,
-) -> list[dict[str, Any]]:
-    fit = _fit_linear_model_and_ss(
+    factor_levels: dict[str, list[str]],
+    bootstrap_samples: int,
+) -> dict[str, Any]:
+    """Shared seeded bootstrap OLS fits + jackknife draws for MM & post-hoc (`cache="always"`)."""
+    fit_j = _fit_linear_model_and_ss(
         df,
         dep_col,
         factor_cols,
@@ -897,113 +801,250 @@ def _anova_marginal_means_step(
         term_comps,
         sum_of_squares,
         wls_col=wls_col,
+        factor_levels_override=factor_levels,
         compute_ss=False,
-        compute_jackknife=bootstrap,
+        compute_jackknife=True,
     )
-    beta = fit["beta"]
-    cov_beta = fit["cov_beta"]
-    df_res = fit["df_res"]
-    jack_beta = fit["jack_beta"]
-
-    boot_samples: dict[int, np.ndarray] = {}
-    if bootstrap and bootstrap_samples >= 2:
-        rng = np.random.default_rng(1)
-        n = df.height
-        L_list = []
-        valid_draws: dict[int, list[np.ndarray]] = {}
-        for idx, vars_raw in enumerate(mm_terms):
-            vs = [v for v in vars_raw if v in fit["factor_levels"]]
-            if vs:
-                L_em, _ = _reference_grid_contrasts(
-                    factor_cols, cov_cols, term_comps, fit["factor_levels"], fit["cov_means"], vs
-                )
-                L_list.append((idx, vs, L_em))
-                valid_draws[idx] = []
-        for b in range(bootstrap_samples):
-            if b % 50 == 0:
-                jasp.check_cancelled()
-            idx_b = rng.integers(0, n, size=n)
-            df_b = df[idx_b]
-            try:
-                f_b = _fit_linear_model_and_ss(
-                    df_b,
-                    dep_col,
-                    factor_cols,
-                    cov_cols,
-                    term_comps,
-                    sum_of_squares,
-                    wls_col=wls_col,
-                    factor_levels_override=fit["factor_levels"],
-                    compute_ss=False,
-                )
-                for m_idx, _, L_em in L_list:
-                    valid_draws[m_idx].append(L_em @ f_b["beta"])
-            except Exception:
-                continue
-        for m_idx, draws in valid_draws.items():
-            if draws:
-                boot_samples[m_idx] = np.vstack(draws)
-
-    out: list[dict[str, Any]] = []
-    for m_idx, vars_raw in enumerate(mm_terms):
-        vs = [v for v in vars_raw if v in fit["factor_levels"]]
-        if not vs:
-            continue
-        L_em, combos = _reference_grid_contrasts(
-            factor_cols, cov_cols, term_comps, fit["factor_levels"], fit["cov_means"], vs
-        )
-        m = len(combos)
-        if adj_method == "bonferroni":
-            t_crit = float(stats.t.ppf(1.0 - (1.0 - ci_level) / (2.0 * m), df=df_res))
-        elif adj_method == "sidak":
-            adj_conf = ci_level ** (1.0 / m)
-            t_crit = float(stats.t.ppf(0.5 + 0.5 * adj_conf, df=df_res))
-        else:
-            t_crit = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=df_res))
-
-        ests_raw = L_em @ beta
-        ses_raw = np.sqrt(np.maximum(np.sum((L_em @ cov_beta) * L_em, axis=1), 0.0))
-        t_raw = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
-        p_raw_arr = np.where(np.isfinite(t_raw), 2.0 * stats.t.sf(np.abs(t_raw), df=df_res), np.nan)
-        p_adj_arr = adjust_pvalues(p_raw_arr, adj_method if adj_method in ("bonferroni", "sidak") else "none")
-
-        jack_emms = (jack_beta @ L_em.T) if jack_beta is not None else None
-
-        rows: list[dict[str, Any]] = []
-        for r_idx, combo in enumerate(combos):
-            est_hat = float(ests_raw[r_idx])
-            se_hat = float(ses_raw[r_idx])
-            t_val = float(t_raw[r_idx])
-            p_val = float(p_adj_arr[r_idx])
-            bias_val: float | None = None
-            if bootstrap and m_idx in boot_samples:
-                b_col = boot_samples[m_idx][:, r_idx]
-                j_col = jack_emms[:, r_idx] if jack_emms is not None else None
-                est, bias_v, se, ci_lo, ci_hi = bca_ci_summary(
-                    est_hat, b_col, j_col, conf=ci_level
-                )
-                bias_val = bias_v
-            else:
-                est = est_hat
-                se = se_hat
-                ci_lo = est_hat - t_crit * se_hat
-                ci_hi = est_hat + t_crit * se_hat
-            row_obj: dict[str, Any] = {v: val for v, val in zip(vs, combo)}
-            row_obj.update(
-                {
-                    "lsmean": est,
-                    "bias": bias_val,
-                    "se": se,
-                    "df": df_res,
-                    "ci_lo": ci_lo,
-                    "ci_hi": ci_hi,
-                    "t_ratio": t_val,
-                    "p": p_val,
-                }
+    rng = np.random.default_rng(1)
+    n = df.height
+    boot_betas: list[np.ndarray] = []
+    boot_sigmas: list[float] = []
+    for b in range(bootstrap_samples):
+        if b % 50 == 0:
+            jasp.check_cancelled()
+        idx_b = rng.integers(0, n, size=n)
+        try:
+            f_b = _fit_linear_model_and_ss(
+                df[idx_b],
+                dep_col,
+                factor_cols,
+                cov_cols,
+                term_comps,
+                sum_of_squares,
+                wls_col=wls_col,
+                factor_levels_override=factor_levels,
+                compute_ss=False,
             )
-            rows.append(row_obj)
-        out.append({"vars": vs, "rows": rows})
-    return out
+            boot_betas.append(f_b["beta"])
+            boot_sigmas.append(float(f_b["sigma"]))
+        except Exception:
+            continue
+    return {
+        "boot_betas": np.vstack(boot_betas) if boot_betas else None,
+        "boot_sigmas": np.array(boot_sigmas, dtype=np.float64) if boot_sigmas else None,
+        "jack_beta": fit_j["jack_beta"],
+        "jack_sigma": fit_j["jack_sigma"],
+    }
+
+
+@jasp.step(cache="auto")
+def _anova_contrast_item_step(
+    core: dict[str, Any],
+    factor_cols: list[str],
+    cov_cols: list[str],
+    term_comps: list[list[str]],
+    vs: list[str],
+    ct: str,
+    custom_contrasts_item: list[Any],
+) -> dict[str, Any] | None:
+    """Compute one contrast item on a cached core fit (independent of CI level and sibling items)."""
+    if not vs or not all(v in core["factor_levels"] for v in vs):
+        return None
+    beta = core["beta"]
+    cov_beta = core["cov_beta"]
+    df_res = float(core["df_res"])
+    sigma = float(core["sigma"])
+
+    L_em, combos = _reference_grid_contrasts(
+        factor_cols,
+        cov_cols,
+        term_comps,
+        core["factor_levels"],
+        core["cov_means"],
+        vs,
+    )
+    lvls = core["factor_levels"][vs[0]] if len(vs) == 1 else [", ".join(c) for c in combos]
+
+    if ct == "custom":
+        W, c_names, err_msg = parse_custom_contrasts(custom_contrasts_item, vs, lvls)
+        if err_msg is not None:
+            return {"variables": vs, "contrast": ct, "error": err_msg, "rows": [], "coef_rows": []}
+    else:
+        built = build_contrast_matrix(lvls, ct)
+        if built is None:
+            return None
+        W, c_names = built
+
+    mu_vec = L_em @ beta
+    rows: list[dict[str, Any]] = []
+    show_custom_table = (ct == "custom") or (len(vs) > 1)
+    for j, cname in enumerate(c_names):
+        w_j = W[:, j]
+        c_vec = w_j @ L_em
+        est = float(c_vec @ beta)
+        se = math.sqrt(max(float(c_vec @ cov_beta @ c_vec), 0.0))
+        t_val = est / se if se > 0.0 else float("nan")
+        p_val = float(2.0 * stats.t.sf(abs(t_val), df=df_res)) if math.isfinite(t_val) else float("nan")
+        d_val, _, _, _ = eff_size_cohen_d_and_ci(
+            est, se, sigma, df_res, w_j, mu_vec, df_res, 0.95, rescale_weights=True
+        )
+        rows.append(
+            {
+                "comparison": str(j + 1) if show_custom_table else cname,
+                "w_j": w_j.tolist(),
+                "estimate": est,
+                "se": se,
+                "df": df_res,
+                "t_ratio": t_val,
+                "p": p_val,
+                "cohen_d": d_val,
+            }
+        )
+
+    coef_rows: list[dict[str, Any]] = []
+    if show_custom_table:
+        for r_i, combo in enumerate(combos):
+            cr: dict[str, Any] = {vs[v_i]: combo[v_i] for v_i in range(len(vs))}
+            for j in range(W.shape[1]):
+                cr[f"comp_{j + 1}"] = float(W[r_i, j])
+            coef_rows.append(cr)
+
+    return {
+        "variables": vs,
+        "contrast": ct,
+        "error": None,
+        "rows": rows,
+        "coef_rows": coef_rows,
+        "n_comps": len(c_names),
+        "sigma": sigma,
+        "df_res": df_res,
+        "mu_vec": mu_vec,
+    }
+
+
+def _finalize_anova_contrast_ci(item: dict[str, Any], ci_level: float) -> dict[str, Any]:
+    if item.get("error"):
+        return item
+    df_res = float(item["df_res"])
+    sigma = float(item["sigma"])
+    mu_vec = item["mu_vec"]
+    t_crit = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=df_res))
+    out_rows: list[dict[str, Any]] = []
+    for r in item["rows"]:
+        nr = dict(r)
+        est = float(r["estimate"])
+        se = float(r["se"])
+        w_j = np.asarray(r["w_j"], dtype=np.float64)
+        _, _, d_lo, d_hi = eff_size_cohen_d_and_ci(
+            est, se, sigma, df_res, w_j, mu_vec, df_res, ci_level, rescale_weights=True
+        )
+        nr["ci_lo"] = est - t_crit * se
+        nr["ci_hi"] = est + t_crit * se
+        nr["cohen_d_lo"] = float(d_lo)
+        nr["cohen_d_hi"] = float(d_hi)
+        out_rows.append(nr)
+    return {**item, "rows": out_rows}
+
+
+@jasp.step(cache="auto")
+def _anova_mm_term_step(
+    core: dict[str, Any],
+    factor_cols: list[str],
+    cov_cols: list[str],
+    term_comps: list[list[str]],
+    vars_raw: list[str],
+) -> dict[str, Any] | None:
+    """Compute marginal means for one term (independent of adjustment, CI level, bootstrap, and siblings)."""
+    vs = [v for v in vars_raw if v in core["factor_levels"]]
+    if not vs:
+        return None
+    L_em, combos = _reference_grid_contrasts(
+        factor_cols, cov_cols, term_comps, core["factor_levels"], core["cov_means"], vs
+    )
+    beta = core["beta"]
+    cov_beta = core["cov_beta"]
+    df_res = float(core["df_res"])
+    ests_raw = L_em @ beta
+    ses_raw = np.sqrt(np.maximum(np.sum((L_em @ cov_beta) * L_em, axis=1), 0.0))
+    t_raw = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
+    p_raw = np.where(np.isfinite(t_raw), 2.0 * stats.t.sf(np.abs(t_raw), df=df_res), np.nan)
+    return {
+        "vars": vs,
+        "combos": combos,
+        "L_em": L_em,
+        "ests_raw": ests_raw,
+        "ses_raw": ses_raw,
+        "t_raw": t_raw,
+        "p_raw": p_raw,
+        "df_res": df_res,
+    }
+
+
+def _finalize_anova_mm_term(
+    mm_base: dict[str, Any],
+    adj_method: str,
+    ci_level: float,
+    boot_bundle: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    vs = mm_base["vars"]
+    combos = mm_base["combos"]
+    L_em = mm_base["L_em"]
+    ests_raw = mm_base["ests_raw"]
+    ses_raw = mm_base["ses_raw"]
+    t_raw = mm_base["t_raw"]
+    p_raw_arr = mm_base["p_raw"]
+    df_res = float(mm_base["df_res"])
+    m = len(combos)
+    if adj_method == "bonferroni":
+        t_crit = float(stats.t.ppf(1.0 - (1.0 - ci_level) / (2.0 * m), df=df_res))
+    elif adj_method == "sidak":
+        adj_conf = ci_level ** (1.0 / m)
+        t_crit = float(stats.t.ppf(0.5 + 0.5 * adj_conf, df=df_res))
+    else:
+        t_crit = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=df_res))
+    p_adj_arr = adjust_pvalues(p_raw_arr, adj_method if adj_method in ("bonferroni", "sidak") else "none")
+
+    boot_emms: np.ndarray | None = None
+    jack_emms: np.ndarray | None = None
+    if boot_bundle is not None and boot_bundle.get("boot_betas") is not None:
+        boot_emms = boot_bundle["boot_betas"] @ L_em.T
+        if boot_bundle.get("jack_beta") is not None:
+            jack_emms = boot_bundle["jack_beta"] @ L_em.T
+
+    rows: list[dict[str, Any]] = []
+    for r_idx, combo in enumerate(combos):
+        est_hat = float(ests_raw[r_idx])
+        se_hat = float(ses_raw[r_idx])
+        t_val = float(t_raw[r_idx])
+        p_val = float(p_adj_arr[r_idx])
+        bias_val: float | None = None
+        if boot_emms is not None:
+            b_col = boot_emms[:, r_idx]
+            j_col = jack_emms[:, r_idx] if jack_emms is not None else None
+            est, bias_v, se, ci_lo, ci_hi = bca_ci_summary(
+                est_hat, b_col, j_col, conf=ci_level
+            )
+            bias_val = bias_v
+        else:
+            est = est_hat
+            se = se_hat
+            ci_lo = est_hat - t_crit * se_hat
+            ci_hi = est_hat + t_crit * se_hat
+        row_obj: dict[str, Any] = {v: val for v, val in zip(vs, combo)}
+        row_obj.update(
+            {
+                "lsmean": est,
+                "bias": bias_val,
+                "se": se,
+                "df": df_res,
+                "ci_lo": ci_lo,
+                "ci_hi": ci_hi,
+                "t_ratio": t_val,
+                "p": p_val,
+            }
+        )
+        rows.append(row_obj)
+    return {"vars": vs, "rows": rows}
 
 
 def _ci_crit_for_corr(
@@ -1023,107 +1064,268 @@ def _ci_crit_for_corr(
 
 
 @jasp.step(cache="auto")
-def _anova_posthoc_step(
-    df: pl.DataFrame,
-    dep_col: str,
+def _anova_posthoc_term_step(
+    core: dict[str, Any],
     factor_cols: list[str],
     cov_cols: list[str],
     term_comps: list[list[str]],
-    wls_col: str,
-    ph_terms: list[list[str]],
-    ci_level: float,
-    sum_of_squares: str,
-    primary_corr: str = "p_tukey",
-    any_corr_enabled: bool = True,
-    want_dunnet: bool = False,
-    want_games: bool = False,
-    want_conditional: bool = False,
-    bootstrap: bool = False,
-    bootstrap_samples: int = 1000,
-) -> dict[str, Any]:
-    fit = _fit_linear_model_and_ss(
-        df,
-        dep_col,
-        factor_cols,
-        cov_cols,
-        term_comps,
-        sum_of_squares,
-        wls_col=wls_col,
-        compute_ss=False,
-        compute_jackknife=bootstrap,
+    vars_raw: list[str],
+) -> dict[str, Any] | None:
+    """Compute pairwise post-hoc statistics for one term (independent of CI/corrections/Dunnett/GH/bootstrap)."""
+    vs = [v for v in vars_raw if v in core["factor_levels"]]
+    if not vs:
+        return None
+    L_em, combos = _reference_grid_contrasts(
+        factor_cols, cov_cols, term_comps, core["factor_levels"], core["cov_means"], vs
     )
-    beta = fit["beta"]
-    cov_beta = fit["cov_beta"]
-    df_res = fit["df_res"]
-    sigma = fit["sigma"]
-    jack_beta = fit["jack_beta"]
-    jack_sigma = fit["jack_sigma"]
+    lbls = [", ".join(c) for c in combos]
+    k = len(combos)
+    if k < 2:
+        return None
+    pairs = [(i, j) for i in range(k) for j in range(i + 1, k)]
+    jasp.check_limit(
+        "pairwise comparisons",
+        len(pairs),
+        500,
+        step_id="anova_posthoc",
+        title="Post Hoc Comparisons",
+    )
+    beta = core["beta"]
+    cov_beta = core["cov_beta"]
+    df_res = float(core["df_res"])
+    sigma = float(core["sigma"])
 
-    boot_betas: list[np.ndarray] = []
-    boot_sigmas: list[float] = []
-    if bootstrap and bootstrap_samples >= 2:
-        rng = np.random.default_rng(1)
-        n = df.height
-        for b in range(bootstrap_samples):
-            if b % 50 == 0:
-                jasp.check_cancelled()
-            idx_b = rng.integers(0, n, size=n)
-            try:
-                f_b = _fit_linear_model_and_ss(
-                    df[idx_b],
-                    dep_col,
-                    factor_cols,
-                    cov_cols,
-                    term_comps,
-                    sum_of_squares,
-                    wls_col=wls_col,
-                    factor_levels_override=fit["factor_levels"],
-                    compute_ss=False,
-                )
-                boot_betas.append(f_b["beta"])
-                boot_sigmas.append(float(f_b["sigma"]))
-            except Exception:
+    C_pw = np.vstack([L_em[i] - L_em[j] for i, j in pairs])
+    ests_raw = C_pw @ beta
+    ses_raw = np.sqrt(np.maximum(np.sum((C_pw @ cov_beta) * C_pw, axis=1), 0.0))
+    ts = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
+    p_raw = np.where(np.isfinite(ts), 2.0 * stats.t.sf(np.abs(ts), df=df_res), np.nan)
+    mu_vec = L_em @ beta
+    cd_raw = np.empty(len(pairs), dtype=np.float64)
+    for p_i, (ii, jj) in enumerate(pairs):
+        w_p = np.zeros(k, dtype=np.float64)
+        w_p[ii] = 1.0
+        w_p[jj] = -1.0
+        dv, _, _, _ = eff_size_cohen_d_and_ci(
+            float(ests_raw[p_i]), float(ses_raw[p_i]), sigma, df_res, w_p, mu_vec, df_res, 0.95, rescale_weights=False
+        )
+        cd_raw[p_i] = dv
+
+    rank_c = max(int(orth_basis(C_pw.T).shape[1]), 1)
+    p_tukey = np.where(
+        np.isfinite(ts),
+        stats.studentized_range.sf(np.abs(ts) * math.sqrt(2.0), k, df_res),
+        np.nan,
+    )
+    p_scheffe = np.where(
+        np.isfinite(ts),
+        stats.f.sf((ts * ts) / float(rank_c), rank_c, df_res),
+        np.nan,
+    )
+    p_bonf = adjust_pvalues(p_raw, "bonferroni")
+    p_holm = adjust_pvalues(p_raw, "holm")
+    p_sidak = adjust_pvalues(p_raw, "sidak")
+    p_fdr = adjust_pvalues(p_raw, "fdr")
+
+    return {
+        "vars": vs,
+        "combos": combos,
+        "levels": lbls,
+        "pairs": pairs,
+        "k": k,
+        "rank_c": rank_c,
+        "C_pw": C_pw,
+        "ests_raw": ests_raw,
+        "ses_raw": ses_raw,
+        "ts": ts,
+        "cd_raw": cd_raw,
+        "p_raw": p_raw,
+        "p_tukey": p_tukey,
+        "p_scheffe": p_scheffe,
+        "p_bonf": p_bonf,
+        "p_holm": p_holm,
+        "p_sidak": p_sidak,
+        "p_fdr": p_fdr,
+        "df_res": df_res,
+        "sigma": sigma,
+        "mu_vec": mu_vec,
+    }
+
+
+@jasp.step(cache="auto")
+def _anova_posthoc_cond_term_step(
+    core: dict[str, Any],
+    factor_cols: list[str],
+    cov_cols: list[str],
+    term_comps: list[list[str]],
+    vars_raw: list[str],
+) -> list[dict[str, Any]]:
+    """Compute conditional post-hoc blocks for one interaction term (independent of CI/corrections/bootstrap)."""
+    vs = [v for v in vars_raw if v in core["factor_levels"]]
+    if len(vs) < 2:
+        return []
+    L_em, combos = _reference_grid_contrasts(
+        factor_cols, cov_cols, term_comps, core["factor_levels"], core["cov_means"], vs
+    )
+    k = len(combos)
+    if k < 2:
+        return []
+    beta = core["beta"]
+    cov_beta = core["cov_beta"]
+    df_res = float(core["df_res"])
+    sigma = float(core["sigma"])
+    mu_vec = L_em @ beta
+
+    cond_blocks: list[dict[str, Any]] = []
+    for focus_pos, focus_var in enumerate(vs):
+        other_positions = [p for p in range(len(vs)) if p != focus_pos]
+        other_combos = list(
+            dict.fromkeys(
+                tuple(combos[idx][p] for p in other_positions) for idx in range(k)
+            )
+        )
+        sub_blocks: list[dict[str, Any]] = []
+        for oc in other_combos:
+            sub_idxs = [
+                idx for idx in range(k)
+                if tuple(combos[idx][p] for p in other_positions) == oc
+            ]
+            sub_k = len(sub_idxs)
+            if sub_k < 2:
                 continue
-    boot_beta_arr = np.vstack(boot_betas) if boot_betas else None
-    boot_sig_arr = np.array(boot_sigmas, dtype=np.float64) if boot_sigmas else None
+            sub_pairs = [(a, b) for ii, a in enumerate(sub_idxs) for b in sub_idxs[ii + 1 :]]
+            C_sub = np.vstack([L_em[a] - L_em[b] for a, b in sub_pairs])
+            s_est_raw = C_sub @ beta
+            s_se_raw = np.sqrt(np.maximum(np.sum((C_sub @ cov_beta) * C_sub, axis=1), 0.0))
+            s_t = np.where(s_se_raw > 0.0, s_est_raw / s_se_raw, np.nan)
+            s_pr = np.where(np.isfinite(s_t), 2.0 * stats.t.sf(np.abs(s_t), df=df_res), np.nan)
+            s_ptuk = np.where(
+                np.isfinite(s_t),
+                stats.studentized_range.sf(np.abs(s_t) * math.sqrt(2.0), sub_k, df_res),
+                np.nan,
+            )
+            sub_rank = max(sub_k - 1, 1)
+            s_psch = np.where(
+                np.isfinite(s_t),
+                stats.f.sf((s_t * s_t) / float(sub_rank), sub_rank, df_res),
+                np.nan,
+            )
+            s_pbonf = adjust_pvalues(s_pr, "bonferroni")
+            s_pholm = adjust_pvalues(s_pr, "holm")
+            s_psid = adjust_pvalues(s_pr, "sidak")
+            s_pfdr = adjust_pvalues(s_pr, "fdr")
+            s_cd_raw = np.empty(len(sub_pairs), dtype=np.float64)
+            for r_i, (a, b) in enumerate(sub_pairs):
+                w_sub = np.zeros(k, dtype=np.float64)
+                w_sub[a] = 1.0
+                w_sub[b] = -1.0
+                dv, _, _, _ = eff_size_cohen_d_and_ci(
+                    float(s_est_raw[r_i]), float(s_se_raw[r_i]), sigma, df_res, w_sub, mu_vec, df_res, 0.95, rescale_weights=False
+                )
+                s_cd_raw[r_i] = dv
+            sub_blocks.append(
+                {
+                    "cond_lbl": ", ".join(oc),
+                    "sub_k": sub_k,
+                    "sub_rank": sub_rank,
+                    "sub_pairs": sub_pairs,
+                    "contrast_a": [combos[a][focus_pos] for a, _ in sub_pairs],
+                    "contrast_b": [combos[b][focus_pos] for _, b in sub_pairs],
+                    "C_sub": C_sub,
+                    "s_est_raw": s_est_raw,
+                    "s_se_raw": s_se_raw,
+                    "s_t": s_t,
+                    "s_cd_raw": s_cd_raw,
+                    "s_pr": s_pr,
+                    "s_ptuk": s_ptuk,
+                    "s_psch": s_psch,
+                    "s_pbonf": s_pbonf,
+                    "s_pholm": s_pholm,
+                    "s_psid": s_psid,
+                    "s_pfdr": s_pfdr,
+                }
+            )
+        if sub_blocks:
+            cond_blocks.append(
+                {
+                    "focus_var": focus_var,
+                    "k": k,
+                    "df_res": df_res,
+                    "sigma": sigma,
+                    "mu_vec": mu_vec,
+                    "sub_blocks": sub_blocks,
+                }
+            )
+    return cond_blocks
 
-    terms_out: list[dict[str, Any]] = []
-    for vars_raw in ph_terms:
-        vs = [v for v in vars_raw if v in fit["factor_levels"]]
-        if not vs:
-            continue
-        L_em, combos = _reference_grid_contrasts(
-            factor_cols, cov_cols, term_comps, fit["factor_levels"], fit["cov_means"], vs
+
+def _finalize_anova_posthoc_term(
+    ph_base: dict[str, Any],
+    ci_level: float,
+    primary_corr: str,
+    any_corr_enabled: bool,
+    boot_bundle: dict[str, Any] | None = None,
+    cond_raw: list[dict[str, Any]] | None = None,
+) -> dict[str, Any]:
+    k = int(ph_base["k"])
+    pairs = ph_base["pairs"]
+    lbls = ph_base["levels"]
+    rank_c = int(ph_base["rank_c"])
+    C_pw = ph_base["C_pw"]
+    ests_raw = ph_base["ests_raw"]
+    ses_raw = ph_base["ses_raw"]
+    ts = ph_base["ts"]
+    cd_raw = ph_base["cd_raw"]
+    df_res = float(ph_base["df_res"])
+    sigma = float(ph_base["sigma"])
+    mu_vec = ph_base["mu_vec"]
+
+    boot_beta_arr = boot_bundle["boot_betas"] if boot_bundle is not None else None
+    boot_sig_arr = boot_bundle["boot_sigmas"] if boot_bundle is not None else None
+    jack_beta = boot_bundle["jack_beta"] if boot_bundle is not None else None
+    jack_sigma = boot_bundle["jack_sigma"] if boot_bundle is not None else None
+
+    if boot_beta_arr is not None and boot_sig_arr is not None:
+        b_ests = boot_beta_arr @ C_pw.T
+        b_cds = b_ests / np.where(boot_sig_arr > 0.0, boot_sig_arr, np.nan)[:, None]
+        j_ests = (jack_beta @ C_pw.T) if jack_beta is not None else None
+        j_cds = (
+            j_ests / np.where(jack_sigma > 0.0, jack_sigma, np.nan)[:, None]
+            if (j_ests is not None and jack_sigma is not None)
+            else None
         )
-        lbls = [", ".join(c) for c in combos]
-        k = len(combos)
-        if k < 2:
-            continue
-        pairs = [(i, j) for i in range(k) for j in range(i + 1, k)]
-        jasp.check_limit(
-            "pairwise comparisons",
-            len(pairs),
-            500,
-            step_id="anova_posthoc",
-            title="Post Hoc Comparisons",
-        )
-
-        C_pw = np.vstack([L_em[i] - L_em[j] for i, j in pairs])
-        ests_raw = C_pw @ beta
-        ses_raw = np.sqrt(np.maximum(np.sum((C_pw @ cov_beta) * C_pw, axis=1), 0.0))
-        ts = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
-        p_raw = np.where(np.isfinite(ts), 2.0 * stats.t.sf(np.abs(ts), df=df_res), np.nan)
-
-        mu_vec = L_em @ beta
+        ests = np.empty(len(pairs), dtype=np.float64)
+        biases: np.ndarray | None = np.empty(len(pairs), dtype=np.float64)
+        ses = np.empty(len(pairs), dtype=np.float64)
+        ci_los = np.empty(len(pairs), dtype=np.float64)
+        ci_his = np.empty(len(pairs), dtype=np.float64)
+        cd_vals = np.empty(len(pairs), dtype=np.float64)
+        cd_los = np.empty(len(pairs), dtype=np.float64)
+        cd_his = np.empty(len(pairs), dtype=np.float64)
+        for p_i in range(len(pairs)):
+            med, bias_v, bse, blo, bhi = bca_ci_summary(
+                float(ests_raw[p_i]),
+                b_ests[:, p_i],
+                j_ests[:, p_i] if j_ests is not None else None,
+                conf=ci_level,
+            )
+            ests[p_i], biases[p_i], ses[p_i], ci_los[p_i], ci_his[p_i] = med, bias_v, bse, blo, bhi
+            cd_med, _, _, c_lo, c_hi = bca_ci_summary(
+                float(cd_raw[p_i]),
+                b_cds[:, p_i],
+                j_cds[:, p_i] if j_cds is not None else None,
+                conf=ci_level,
+            )
+            cd_vals[p_i], cd_los[p_i], cd_his[p_i] = cd_med, c_lo, c_hi
+    else:
         d_ci_lvl = bonferroni_confidence_level(ci_level, k) if any_corr_enabled else ci_level
-        cd_raw = np.empty(len(pairs), dtype=np.float64)
-        cd_lo_raw = np.empty(len(pairs), dtype=np.float64)
-        cd_hi_raw = np.empty(len(pairs), dtype=np.float64)
+        cd_los = np.empty(len(pairs), dtype=np.float64)
+        cd_his = np.empty(len(pairs), dtype=np.float64)
         for p_i, (ii, jj) in enumerate(pairs):
             w_p = np.zeros(k, dtype=np.float64)
             w_p[ii] = 1.0
             w_p[jj] = -1.0
-            dv, _, dlo, dhi = eff_size_cohen_d_and_ci(
+            _, _, dlo, dhi = eff_size_cohen_d_and_ci(
                 float(ests_raw[p_i]),
                 float(ses_raw[p_i]),
                 sigma,
@@ -1134,325 +1336,269 @@ def _anova_posthoc_step(
                 d_ci_lvl,
                 rescale_weights=False,
             )
-            cd_raw[p_i], cd_lo_raw[p_i], cd_hi_raw[p_i] = dv, dlo, dhi
+            cd_los[p_i], cd_his[p_i] = dlo, dhi
+        ests = ests_raw
+        ses = ses_raw
+        biases = None
+        crit = _ci_crit_for_corr(primary_corr, k, rank_c, len(pairs), df_res, ci_level)
+        ci_los = ests - crit * ses
+        ci_his = ests + crit * ses
+        cd_vals = cd_raw
 
-        rank_c = max(int(orth_basis(C_pw.T).shape[1]), 1)
-        if bootstrap and boot_beta_arr is not None and boot_sig_arr is not None:
-            b_ests = boot_beta_arr @ C_pw.T
-            b_cds = b_ests / np.where(boot_sig_arr > 0.0, boot_sig_arr, np.nan)[:, None]
-            j_ests = (jack_beta @ C_pw.T) if jack_beta is not None else None
-            j_cds = (
-                j_ests / np.where(jack_sigma > 0.0, jack_sigma, np.nan)[:, None]
-                if (j_ests is not None and jack_sigma is not None)
-                else None
-            )
-            ests = np.empty(len(pairs), dtype=np.float64)
-            biases = np.empty(len(pairs), dtype=np.float64)
-            ses = np.empty(len(pairs), dtype=np.float64)
-            ci_los = np.empty(len(pairs), dtype=np.float64)
-            ci_his = np.empty(len(pairs), dtype=np.float64)
-            cd_vals = np.empty(len(pairs), dtype=np.float64)
-            cd_los = np.empty(len(pairs), dtype=np.float64)
-            cd_his = np.empty(len(pairs), dtype=np.float64)
-            for p_i in range(len(pairs)):
-                med, bias_v, bse, blo, bhi = bca_ci_summary(
-                    float(ests_raw[p_i]),
-                    b_ests[:, p_i],
-                    j_ests[:, p_i] if j_ests is not None else None,
-                    conf=ci_level,
-                )
-                ests[p_i], biases[p_i], ses[p_i], ci_los[p_i], ci_his[p_i] = med, bias_v, bse, blo, bhi
-                cd_med, _, _, c_lo, c_hi = bca_ci_summary(
-                    float(cd_raw[p_i]),
-                    b_cds[:, p_i],
-                    j_cds[:, p_i] if j_cds is not None else None,
-                    conf=ci_level,
-                )
-                cd_vals[p_i], cd_los[p_i], cd_his[p_i] = cd_med, c_lo, c_hi
-        else:
-            ests = ests_raw
-            ses = ses_raw
-            biases = None
-            crit = _ci_crit_for_corr(primary_corr, k, rank_c, len(pairs), df_res, ci_level)
-            ci_los = ests - crit * ses
-            ci_his = ests + crit * ses
-            cd_vals, cd_los, cd_his = cd_raw, cd_lo_raw, cd_hi_raw
-
-        p_tukey = np.where(
-            np.isfinite(ts),
-            stats.studentized_range.sf(np.abs(ts) * math.sqrt(2.0), k, df_res),
-            np.nan,
-        )
-        p_scheffe = np.where(
-            np.isfinite(ts),
-            stats.f.sf((ts * ts) / float(rank_c), rank_c, df_res),
-            np.nan,
-        )
-        p_bonf = adjust_pvalues(p_raw, "bonferroni")
-        p_holm = adjust_pvalues(p_raw, "holm")
-        p_sidak = adjust_pvalues(p_raw, "sidak")
-        p_fdr = adjust_pvalues(p_raw, "fdr")
-
-        std_rows: list[dict[str, Any]] = []
-        for idx, (i, j) in enumerate(pairs):
-            std_rows.append(
-                {
-                    "i": i,
-                    "j": j,
-                    "contrast_a": lbls[i],
-                    "contrast_b": lbls[j],
-                    "estimate": float(ests[idx]),
-                    "bias": float(biases[idx]) if biases is not None else None,
-                    "ci_lo": float(ci_los[idx]),
-                    "ci_hi": float(ci_his[idx]),
-                    "se": float(ses[idx]),
-                    "df": df_res,
-                    "t_ratio": float(ts[idx]),
-                    "cohen_d": float(cd_vals[idx]),
-                    "cohen_d_lo": float(cd_los[idx]),
-                    "cohen_d_hi": float(cd_his[idx]),
-                    "p_raw": float(p_raw[idx]),
-                    "p_tukey": float(p_tukey[idx]),
-                    "p_scheffe": float(p_scheffe[idx]),
-                    "p_bonf": float(p_bonf[idx]),
-                    "p_holm": float(p_holm[idx]),
-                    "p_sidak": float(p_sidak[idx]),
-                    "p_fdr": float(p_fdr[idx]),
-                }
-            )
-
-        # Conditional tables for interactions
-        cond_blocks: list[dict[str, Any]] = []
-        if want_conditional and len(vs) >= 2:
-            for focus_pos, focus_var in enumerate(vs):
-                other_positions = [p for p in range(len(vs)) if p != focus_pos]
-                other_combos = list(
-                    dict.fromkeys(
-                        tuple(combos[idx][p] for p in other_positions) for idx in range(k)
-                    )
-                )
-                c_rows: list[dict[str, Any]] = []
-                for oc in other_combos:
-                    sub_idxs = [
-                        idx for idx in range(k)
-                        if tuple(combos[idx][p] for p in other_positions) == oc
-                    ]
-                    sub_k = len(sub_idxs)
-                    if sub_k < 2:
-                        continue
-                    sub_pairs = [(a, b) for ii, a in enumerate(sub_idxs) for b in sub_idxs[ii + 1 :]]
-                    C_sub = np.vstack([L_em[a] - L_em[b] for a, b in sub_pairs])
-                    s_est_raw = C_sub @ beta
-                    s_se_raw = np.sqrt(np.maximum(np.sum((C_sub @ cov_beta) * C_sub, axis=1), 0.0))
-                    s_t = np.where(s_se_raw > 0.0, s_est_raw / s_se_raw, np.nan)
-                    s_pr = np.where(np.isfinite(s_t), 2.0 * stats.t.sf(np.abs(s_t), df=df_res), np.nan)
-                    s_ptuk = np.where(
-                        np.isfinite(s_t),
-                        stats.studentized_range.sf(np.abs(s_t) * math.sqrt(2.0), sub_k, df_res),
-                        np.nan,
-                    )
-                    sub_rank = max(sub_k - 1, 1)
-                    s_psch = np.where(
-                        np.isfinite(s_t),
-                        stats.f.sf((s_t * s_t) / float(sub_rank), sub_rank, df_res),
-                        np.nan,
-                    )
-                    s_pbonf = adjust_pvalues(s_pr, "bonferroni")
-                    s_pholm = adjust_pvalues(s_pr, "holm")
-                    s_psid = adjust_pvalues(s_pr, "sidak")
-                    s_pfdr = adjust_pvalues(s_pr, "fdr")
-
-                    s_d_ci_lvl = bonferroni_confidence_level(ci_level, sub_k) if any_corr_enabled else ci_level
-                    s_cd_raw = np.empty(len(sub_pairs), dtype=np.float64)
-                    s_cd_lo_raw = np.empty(len(sub_pairs), dtype=np.float64)
-                    s_cd_hi_raw = np.empty(len(sub_pairs), dtype=np.float64)
-                    for r_i, (a, b) in enumerate(sub_pairs):
-                        w_sub = np.zeros(k, dtype=np.float64)
-                        w_sub[a] = 1.0
-                        w_sub[b] = -1.0
-                        dv, _, dlo, dhi = eff_size_cohen_d_and_ci(
-                            float(s_est_raw[r_i]),
-                            float(s_se_raw[r_i]),
-                            sigma,
-                            df_res,
-                            w_sub,
-                            mu_vec,
-                            df_res,
-                            s_d_ci_lvl,
-                            rescale_weights=False,
-                        )
-                        s_cd_raw[r_i], s_cd_lo_raw[r_i], s_cd_hi_raw[r_i] = dv, dlo, dhi
-
-                    cond_lbl = ", ".join(oc)
-                    s_qc = _ci_crit_for_corr(
-                        primary_corr, sub_k, sub_rank, len(sub_pairs), df_res, ci_level
-                    )
-                    if bootstrap and boot_beta_arr is not None and boot_sig_arr is not None:
-                        sb_ests = boot_beta_arr @ C_sub.T
-                        sb_cds = sb_ests / np.where(boot_sig_arr > 0.0, boot_sig_arr, np.nan)[:, None]
-                        sj_ests = (jack_beta @ C_sub.T) if jack_beta is not None else None
-                        sj_cds = (
-                            sj_ests / np.where(jack_sigma > 0.0, jack_sigma, np.nan)[:, None]
-                            if (sj_ests is not None and jack_sigma is not None)
-                            else None
-                        )
-                    for r_i, (a, b) in enumerate(sub_pairs):
-                        if bootstrap and boot_beta_arr is not None and boot_sig_arr is not None:
-                            est_v, bias_v, se_v, lo_v, hi_v = bca_ci_summary(
-                                float(s_est_raw[r_i]),
-                                sb_ests[:, r_i],
-                                sj_ests[:, r_i] if sj_ests is not None else None,
-                                conf=ci_level,
-                            )
-                            cd_v, _, _, cd_lo_v, cd_hi_v = bca_ci_summary(
-                                float(s_cd_raw[r_i]),
-                                sb_cds[:, r_i],
-                                sj_cds[:, r_i] if sj_cds is not None else None,
-                                conf=ci_level,
-                            )
-                        else:
-                            est_v = float(s_est_raw[r_i])
-                            bias_v = None
-                            se_v = float(s_se_raw[r_i])
-                            lo_v = est_v - s_qc * se_v
-                            hi_v = est_v + s_qc * se_v
-                            cd_v = float(s_cd_raw[r_i])
-                            cd_lo_v = float(s_cd_lo_raw[r_i])
-                            cd_hi_v = float(s_cd_hi_raw[r_i])
-                        c_rows.append(
-                            {
-                                "condition": cond_lbl,
-                                "contrast_a": combos[a][focus_pos],
-                                "contrast_b": combos[b][focus_pos],
-                                "estimate": est_v,
-                                "bias": bias_v,
-                                "ci_lo": lo_v,
-                                "ci_hi": hi_v,
-                                "se": se_v,
-                                "df": df_res,
-                                "t_ratio": float(s_t[r_i]),
-                                "cohen_d": cd_v,
-                                "cohen_d_lo": cd_lo_v,
-                                "cohen_d_hi": cd_hi_v,
-                                "p_raw": float(s_pr[r_i]),
-                                "p_tukey": float(s_ptuk[r_i]),
-                                "p_scheffe": float(s_psch[r_i]),
-                                "p_bonf": float(s_pbonf[r_i]),
-                                "p_holm": float(s_pholm[r_i]),
-                                "p_sidak": float(s_psid[r_i]),
-                                "p_fdr": float(s_pfdr[r_i]),
-                            }
-                        )
-                if c_rows:
-                    cond_blocks.append({"focus_var": focus_var, "rows": c_rows})
-
-        terms_out.append(
+    std_rows: list[dict[str, Any]] = []
+    for idx, (i, j) in enumerate(pairs):
+        std_rows.append(
             {
-                "vars": vs,
-                "levels": lbls,
-                "pairs": pairs,
-                "standard": std_rows,
-                "conditional": cond_blocks,
+                "i": i,
+                "j": j,
+                "contrast_a": lbls[i],
+                "contrast_b": lbls[j],
+                "estimate": float(ests[idx]),
+                "bias": float(biases[idx]) if biases is not None else None,
+                "ci_lo": float(ci_los[idx]),
+                "ci_hi": float(ci_his[idx]),
+                "se": float(ses[idx]),
+                "df": df_res,
+                "t_ratio": float(ts[idx]),
+                "cohen_d": float(cd_vals[idx]),
+                "cohen_d_lo": float(cd_los[idx]),
+                "cohen_d_hi": float(cd_his[idx]),
+                "p_raw": float(ph_base["p_raw"][idx]),
+                "p_tukey": float(ph_base["p_tukey"][idx]),
+                "p_scheffe": float(ph_base["p_scheffe"][idx]),
+                "p_bonf": float(ph_base["p_bonf"][idx]),
+                "p_holm": float(ph_base["p_holm"][idx]),
+                "p_sidak": float(ph_base["p_sidak"][idx]),
+                "p_fdr": float(ph_base["p_fdr"][idx]),
             }
         )
 
-    # Expand unique constituent variables for 1-way Dunnett and Games-Howell
-    flat_vars = list(
-        dict.fromkeys(
-            v for t in ph_terms for v in t if v in fit["factor_levels"]
-        )
+    cond_blocks_out: list[dict[str, Any]] = []
+    for cb in (cond_raw or []):
+        c_rows: list[dict[str, Any]] = []
+        cb_k = int(cb["k"])
+        cb_df = float(cb["df_res"])
+        cb_sig = float(cb["sigma"])
+        cb_mu = cb["mu_vec"]
+        for sb in cb["sub_blocks"]:
+            sub_k = int(sb["sub_k"])
+            sub_rank = int(sb["sub_rank"])
+            sub_pairs = sb["sub_pairs"]
+            C_sub = sb["C_sub"]
+            s_est_raw = sb["s_est_raw"]
+            s_se_raw = sb["s_se_raw"]
+            s_t = sb["s_t"]
+            s_cd_raw = sb["s_cd_raw"]
+            s_d_ci_lvl = bonferroni_confidence_level(ci_level, sub_k) if any_corr_enabled else ci_level
+            s_qc = _ci_crit_for_corr(primary_corr, sub_k, sub_rank, len(sub_pairs), cb_df, ci_level)
+            if boot_beta_arr is not None and boot_sig_arr is not None:
+                sb_ests = boot_beta_arr @ C_sub.T
+                sb_cds = sb_ests / np.where(boot_sig_arr > 0.0, boot_sig_arr, np.nan)[:, None]
+                sj_ests = (jack_beta @ C_sub.T) if jack_beta is not None else None
+                sj_cds = (
+                    sj_ests / np.where(jack_sigma > 0.0, jack_sigma, np.nan)[:, None]
+                    if (sj_ests is not None and jack_sigma is not None)
+                    else None
+                )
+            for r_i, (a, b) in enumerate(sub_pairs):
+                if boot_beta_arr is not None and boot_sig_arr is not None:
+                    est_v, bias_v, se_v, lo_v, hi_v = bca_ci_summary(
+                        float(s_est_raw[r_i]),
+                        sb_ests[:, r_i],
+                        sj_ests[:, r_i] if sj_ests is not None else None,
+                        conf=ci_level,
+                    )
+                    cd_v, _, _, cd_lo_v, cd_hi_v = bca_ci_summary(
+                        float(s_cd_raw[r_i]),
+                        sb_cds[:, r_i],
+                        sj_cds[:, r_i] if sj_cds is not None else None,
+                        conf=ci_level,
+                    )
+                else:
+                    w_sub = np.zeros(cb_k, dtype=np.float64)
+                    w_sub[a] = 1.0
+                    w_sub[b] = -1.0
+                    _, _, cd_lo_v, cd_hi_v = eff_size_cohen_d_and_ci(
+                        float(s_est_raw[r_i]),
+                        float(s_se_raw[r_i]),
+                        cb_sig,
+                        cb_df,
+                        w_sub,
+                        cb_mu,
+                        cb_df,
+                        s_d_ci_lvl,
+                        rescale_weights=False,
+                    )
+                    est_v = float(s_est_raw[r_i])
+                    bias_v = None
+                    se_v = float(s_se_raw[r_i])
+                    lo_v = est_v - s_qc * se_v
+                    hi_v = est_v + s_qc * se_v
+                    cd_v = float(s_cd_raw[r_i])
+                c_rows.append(
+                    {
+                        "condition": sb["cond_lbl"],
+                        "contrast_a": sb["contrast_a"][r_i],
+                        "contrast_b": sb["contrast_b"][r_i],
+                        "estimate": est_v,
+                        "bias": bias_v,
+                        "ci_lo": lo_v,
+                        "ci_hi": hi_v,
+                        "se": se_v,
+                        "df": cb_df,
+                        "t_ratio": float(s_t[r_i]),
+                        "cohen_d": cd_v,
+                        "cohen_d_lo": float(cd_lo_v),
+                        "cohen_d_hi": float(cd_hi_v),
+                        "p_raw": float(sb["s_pr"][r_i]),
+                        "p_tukey": float(sb["s_ptuk"][r_i]),
+                        "p_scheffe": float(sb["s_psch"][r_i]),
+                        "p_bonf": float(sb["s_pbonf"][r_i]),
+                        "p_holm": float(sb["s_pholm"][r_i]),
+                        "p_sidak": float(sb["s_psid"][r_i]),
+                        "p_fdr": float(sb["s_pfdr"][r_i]),
+                    }
+                )
+        if c_rows:
+            cond_blocks_out.append({"focus_var": cb["focus_var"], "rows": c_rows})
+
+    return {
+        "vars": ph_base["vars"],
+        "levels": lbls,
+        "pairs": pairs,
+        "standard": std_rows,
+        "conditional": cond_blocks_out,
+    }
+
+
+@jasp.step(cache="auto")
+def _anova_dunnett_factor_step(
+    df_sub: pl.DataFrame,
+    dep_col: str,
+    dv: str,
+) -> dict[str, Any] | None:
+    """One-way Dunnett base stats for one factor (independent of CI level and sibling factors)."""
+    fit1 = _fit_linear_model_and_ss(df_sub, dep_col, [dv], [], [[dv]], "type3", compute_ss=False)
+    L1, c1 = _reference_grid_contrasts(
+        [dv], [], [[dv]], fit1["factor_levels"], fit1["cov_means"], [dv]
     )
-    dunnet_tables: list[dict[str, Any]] = []
-    if want_dunnet:
-        for dv in flat_vars:
-            fit1 = _fit_linear_model_and_ss(df, dep_col, [dv], [], [[dv]], "type3", compute_ss=False)
-            L1, c1 = _reference_grid_contrasts(
-                [dv], [], [[dv]], fit1["factor_levels"], fit1["cov_means"], [dv]
-            )
-            k1 = len(c1)
-            if k1 < 2:
+    k1 = len(c1)
+    if k1 < 2:
+        return None
+    lv1 = [c[0] for c in c1]
+    C_dn = np.vstack([L1[i] - L1[0] for i in range(1, k1)])
+    cov_dn = C_dn @ fit1["cov_beta"] @ C_dn.T
+    sd_dn = np.sqrt(np.maximum(np.diag(cov_dn), 1e-18))
+    corr_dn = cov_dn / np.outer(sd_dn, sd_dn)
+    est_dn = C_dn @ fit1["beta"]
+    t_dn = est_dn / sd_dn
+    return {
+        "var": dv,
+        "comparisons": [f"{lv1[i]} - {lv1[0]}" for i in range(1, k1)],
+        "est_dn": est_dn,
+        "sd_dn": sd_dn,
+        "t_dn": t_dn,
+        "corr_dn": corr_dn,
+        "df_res": float(fit1["df_res"]),
+    }
+
+
+def _finalize_dunnett_ci(dn_base: dict[str, Any], ci_level: float) -> dict[str, Any]:
+    est_dn = dn_base["est_dn"]
+    sd_dn = dn_base["sd_dn"]
+    t_dn = dn_base["t_dn"]
+    p_dn, crit_dn = dunnett_two_sided_p_and_crit(
+        t_dn, dn_base["corr_dn"], float(dn_base["df_res"]), ci_level=ci_level
+    )
+    return {
+        "var": dn_base["var"],
+        "rows": [
+            {
+                "comparison": comp,
+                "estimate": float(est_dn[idx]),
+                "se": float(sd_dn[idx]),
+                "t_ratio": float(t_dn[idx]),
+                "p_dunnet": float(p_dn[idx]),
+                "ci_lo": float(est_dn[idx] - crit_dn * sd_dn[idx]),
+                "ci_hi": float(est_dn[idx] + crit_dn * sd_dn[idx]),
+            }
+            for idx, comp in enumerate(dn_base["comparisons"])
+        ],
+    }
+
+
+@jasp.step(cache="auto")
+def _anova_games_factor_step(
+    df_sub: pl.DataFrame,
+    dep_col: str,
+    gv: str,
+) -> dict[str, Any] | None:
+    """One-way Games-Howell base stats for one factor (independent of CI level and sibling factors)."""
+    y_arr = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    col_s = df_sub.get_column(gv)
+    g_arr = col_s.cast(pl.String).to_numpy()
+    lvls_g = jasp.factor_levels(col_s)
+    kg = len(lvls_g)
+    if kg < 2:
+        return None
+    g_rows: list[dict[str, Any]] = []
+    for i in range(kg):
+        for j in range(i + 1, kg):
+            yi = y_arr[g_arr == lvls_g[i]]
+            yj = y_arr[g_arr == lvls_g[j]]
+            ni, nj = len(yi), len(yj)
+            if ni < 2 or nj < 2:
                 continue
-            lv1 = [c[0] for c in c1]
-            C_dn = np.vstack([L1[i] - L1[0] for i in range(1, k1)])
-            cov_dn = C_dn @ fit1["cov_beta"] @ C_dn.T
-            sd_dn = np.sqrt(np.maximum(np.diag(cov_dn), 1e-18))
-            corr_dn = cov_dn / np.outer(sd_dn, sd_dn)
-            est_dn = C_dn @ fit1["beta"]
-            t_dn = est_dn / sd_dn
-            p_dn, crit_dn = dunnett_two_sided_p_and_crit(
-                t_dn, corr_dn, fit1["df_res"], ci_level=ci_level
+            mi, mj = float(np.mean(yi)), float(np.mean(yj))
+            vi, vj = float(np.var(yi, ddof=1)), float(np.var(yj, ddof=1))
+            se_ij = math.sqrt(vi / ni + vj / nj)
+            diff_ij = mi - mj
+            v_num = (vi / ni + vj / nj) ** 2
+            v_den = ((vi / ni) ** 2) / (ni - 1) + ((vj / nj) ** 2) / (nj - 1)
+            df_ij = v_num / v_den if v_den > 0.0 else float("nan")
+            t_ij = diff_ij / se_ij if se_ij > 0.0 else float("nan")
+            q_ij = abs(t_ij) * math.sqrt(2.0) if math.isfinite(t_ij) else float("nan")
+            p_ij = (
+                float(stats.studentized_range.sf(q_ij, kg, df_ij))
+                if (math.isfinite(q_ij) and math.isfinite(df_ij))
+                else float("nan")
             )
-            dunnet_tables.append(
+            g_rows.append(
                 {
-                    "var": dv,
-                    "rows": [
-                        {
-                            "comparison": f"{lv1[i]} - {lv1[0]}",
-                            "estimate": float(est_dn[idx]),
-                            "se": float(sd_dn[idx]),
-                            "t_ratio": float(t_dn[idx]),
-                            "p_dunnet": float(p_dn[idx]),
-                            "ci_lo": float(est_dn[idx] - crit_dn * sd_dn[idx]),
-                            "ci_hi": float(est_dn[idx] + crit_dn * sd_dn[idx]),
-                        }
-                        for idx, i in enumerate(range(1, k1))
-                    ],
+                    "contrast_a": lvls_g[i],
+                    "contrast_b": lvls_g[j],
+                    "estimate": diff_ij,
+                    "se": se_ij,
+                    "df": df_ij,
+                    "t_ratio": t_ij,
+                    "p_tukey": p_ij,
                 }
             )
+    if not g_rows:
+        return None
+    return {"var": gv, "kg": kg, "rows": g_rows}
 
-    games_tables: list[dict[str, Any]] = []
-    if want_games:
-        y_arr = np.asarray(df.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
-        for gv in flat_vars:
-            g_arr = df.get_column(gv).cast(pl.String).to_numpy()
-            lvls_g = fit["factor_levels"][gv]
-            kg = len(lvls_g)
-            if kg < 2:
-                continue
-            g_rows: list[dict[str, Any]] = []
-            for i in range(kg):
-                for j in range(i + 1, kg):
-                    yi = y_arr[g_arr == lvls_g[i]]
-                    yj = y_arr[g_arr == lvls_g[j]]
-                    ni, nj = len(yi), len(yj)
-                    if ni < 2 or nj < 2:
-                        continue
-                    mi, mj = float(np.mean(yi)), float(np.mean(yj))
-                    vi, vj = float(np.var(yi, ddof=1)), float(np.var(yj, ddof=1))
-                    se_ij = math.sqrt(vi / ni + vj / nj)
-                    diff_ij = mi - mj
-                    v_num = (vi / ni + vj / nj) ** 2
-                    v_den = ((vi / ni) ** 2) / (ni - 1) + ((vj / nj) ** 2) / (nj - 1)
-                    df_ij = v_num / v_den if v_den > 0.0 else float("nan")
-                    t_ij = diff_ij / se_ij if se_ij > 0.0 else float("nan")
-                    q_ij = abs(t_ij) * math.sqrt(2.0) if math.isfinite(t_ij) else float("nan")
-                    p_ij = (
-                        float(stats.studentized_range.sf(q_ij, kg, df_ij))
-                        if (math.isfinite(q_ij) and math.isfinite(df_ij))
-                        else float("nan")
-                    )
-                    q_cr = (
-                        float(stats.studentized_range.ppf(ci_level, kg, df_ij) / math.sqrt(2.0))
-                        if math.isfinite(df_ij)
-                        else float("nan")
-                    )
-                    g_rows.append(
-                        {
-                            "contrast_a": lvls_g[i],
-                            "contrast_b": lvls_g[j],
-                            "estimate": diff_ij,
-                            "se": se_ij,
-                            "df": df_ij,
-                            "t_ratio": t_ij,
-                            "p_tukey": p_ij,
-                            "ci_lo": diff_ij - q_cr * se_ij if math.isfinite(q_cr) else float("nan"),
-                            "ci_hi": diff_ij + q_cr * se_ij if math.isfinite(q_cr) else float("nan"),
-                        }
-                    )
-            if g_rows:
-                games_tables.append({"var": gv, "rows": g_rows})
 
-    return {"terms": terms_out, "dunnet": dunnet_tables, "games": games_tables}
+def _finalize_games_ci(gh_base: dict[str, Any], ci_level: float) -> dict[str, Any]:
+    kg = int(gh_base["kg"])
+    out_rows: list[dict[str, Any]] = []
+    for r in gh_base["rows"]:
+        df_ij = float(r["df"])
+        diff_ij = float(r["estimate"])
+        se_ij = float(r["se"])
+        q_cr = (
+            float(stats.studentized_range.ppf(ci_level, kg, df_ij) / math.sqrt(2.0))
+            if math.isfinite(df_ij)
+            else float("nan")
+        )
+        out_rows.append(
+            {
+                **r,
+                "ci_lo": diff_ij - q_cr * se_ij if math.isfinite(q_cr) else float("nan"),
+                "ci_hi": diff_ij + q_cr * se_ij if math.isfinite(q_cr) else float("nan"),
+            }
+        )
+    return {"var": gh_base["var"], "rows": out_rows}
 
 
 @jasp.step(cache="auto")
@@ -1470,7 +1616,6 @@ def _anova_simple_effects_step(
     simple_factor: str,
     mod1: str,
     mod2: str,
-    ci_level: float,
 ) -> dict[str, Any]:
     mods = [mod1] + ([mod2] if mod2 else [])
     lvls_all = {m: full_factor_levels[m] for m in mods if m in full_factor_levels}
@@ -1500,11 +1645,7 @@ def _anova_simple_effects_step(
                     "f_val": float("nan"),
                     "p": float("nan"),
                     "partial_eta": float("nan"),
-                    "partial_eta_lo": float("nan"),
-                    "partial_eta_hi": float("nan"),
                     "partial_omega": float("nan"),
-                    "partial_omega_lo": float("nan"),
-                    "partial_omega_hi": float("nan"),
                 }
             )
         else:
@@ -1533,11 +1674,7 @@ def _anova_simple_effects_step(
                         "f_val": float("nan"),
                         "p": float("nan"),
                         "partial_eta": float("nan"),
-                        "partial_eta_lo": float("nan"),
-                        "partial_eta_hi": float("nan"),
                         "partial_omega": float("nan"),
-                        "partial_omega_lo": float("nan"),
-                        "partial_omega_hi": float("nan"),
                     }
                 )
             else:
@@ -1552,8 +1689,6 @@ def _anova_simple_effects_step(
                     if math.isfinite(fv)
                     else float("nan")
                 )
-                pe_lo, pe_hi = partial_eta_ci_from_f(fv, d1, full_df, ci_level)
-                po_lo, po_hi = partial_omega_ci_from_f(fv, d1, full_df, ci_level)
                 row_obj.update(
                     {
                         "sum_sq": ss,
@@ -1562,105 +1697,151 @@ def _anova_simple_effects_step(
                         "f_val": fv,
                         "p": pv,
                         "partial_eta": p_eta,
-                        "partial_eta_lo": pe_lo,
-                        "partial_eta_hi": pe_hi,
                         "partial_omega": p_omg,
-                        "partial_omega_lo": po_lo,
-                        "partial_omega_hi": po_hi,
                     }
                 )
         rows.append(row_obj)
-    return {"rows": rows, "missing_cells": missing_cells}
+    return {"rows": rows, "missing_cells": missing_cells, "full_df": float(full_df)}
+
+
+def _finalize_simple_effects_ci(se_res: dict[str, Any], ci_level: float) -> list[dict[str, Any]]:
+    full_df = float(se_res["full_df"])
+    out: list[dict[str, Any]] = []
+    for r in se_res["rows"]:
+        fv = float(r["f_val"])
+        d1 = float(r["df"])
+        if math.isfinite(fv) and math.isfinite(d1):
+            pe_lo, pe_hi = partial_eta_ci_from_f(fv, d1, full_df, ci_level)
+            po_lo, po_hi = partial_omega_ci_from_f(fv, d1, full_df, ci_level)
+        else:
+            pe_lo = pe_hi = po_lo = po_hi = float("nan")
+        out.append(
+            {
+                **r,
+                "partial_eta_lo": pe_lo,
+                "partial_eta_hi": pe_hi,
+                "partial_omega_lo": po_lo,
+                "partial_omega_hi": po_hi,
+            }
+        )
+    return out
 
 
 @jasp.step(cache="auto")
-def _anova_kruskal_step(
-    df: pl.DataFrame,
+def _anova_kruskal_factor_step(
+    df_sub: pl.DataFrame,
     dep_col: str,
-    kw_factors: list[str],
-    want_dunn: bool = False,
-    kruskal_ci_level: float = 0.95,
-    want_es_cis: bool = False,
-) -> dict[str, Any]:
-    y = np.asarray(df.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    fac: str,
+) -> dict[str, Any] | None:
+    """Kruskal-Wallis test for a single factor (independent of Dunn, CIs, and sibling factors)."""
+    if fac not in df_sub.columns:
+        return None
+    y = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
     n = len(y)
-    kw_rows: list[dict[str, Any]] = []
-    dunn_tables: list[dict[str, Any]] = []
+    col_s = df_sub.get_column(fac)
+    g_arr = col_s.cast(pl.String).to_numpy()
+    lvls = jasp.factor_levels(col_s)
+    k = len(lvls)
+    if k < 2:
+        return None
+    groups = [y[g_arr == lv] for lv in lvls]
+    res = stats.kruskal(*groups)
+    H = float(res.statistic)
+    df_k = k - 1
+    eps_sq = H * (n + 1.0) / (n * n - 1.0) if n > 1 else float("nan")
+    eta_sq = max((H - k + 1.0) / (n - k), 0.0) if n > k else float("nan")
+    return {
+        "factor": fac,
+        "statistic": H,
+        "df": df_k,
+        "p": float(res.pvalue),
+        "epsilon_sq": eps_sq,
+        "eta_sq": eta_sq,
+    }
 
-    for fac in kw_factors:
-        if fac not in df.columns:
-            continue
-        col_s = df.get_column(fac)
-        g_arr = col_s.cast(pl.String).to_numpy()
-        lvls = jasp.factor_levels(col_s)
-        k = len(lvls)
-        if k < 2:
-            continue
-        lv_map = {lv: i for i, lv in enumerate(lvls)}
-        g_codes = np.array([lv_map[str(v)] for v in g_arr], dtype=np.int64)
-        groups = [y[g_arr == lv] for lv in lvls]
-        res = stats.kruskal(*groups)
-        H = float(res.statistic)
-        df_k = k - 1
-        eps_sq = H * (n + 1.0) / (n * n - 1.0) if n > 1 else float("nan")
-        eta_sq = max((H - k + 1.0) / (n - k), 0.0) if n > k else float("nan")
-        if want_es_cis:
-            (epsi_lo, epsi_hi), (eta_lo, eta_hi) = kruskal_effect_size_boot_ci(
-                y, g_codes, k, ci_level=kruskal_ci_level, n_boot=1000, seed=1
+
+@jasp.step(cache="always")
+def _anova_kruskal_boot_draws_step(
+    df_sub: pl.DataFrame,
+    dep_col: str,
+    fac: str,
+    n_boot: int = 1000,
+    seed: int = 1,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Seeded deterministic bootstrap draws for KW rank epsilon² & rank eta² (`cache="always"`)."""
+    y = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    n = len(y)
+    col_s = df_sub.get_column(fac)
+    g_arr = col_s.cast(pl.String).to_numpy()
+    lvls = jasp.factor_levels(col_s)
+    k = len(lvls)
+    if n < 3 or k < 2:
+        empty = np.empty(0, dtype=np.float64)
+        return empty, empty
+    lv_map = {lv: i for i, lv in enumerate(lvls)}
+    g_codes = np.array([lv_map[str(v)] for v in g_arr], dtype=np.int64)
+    rng = np.random.default_rng(seed)
+    epsi_draws = np.empty(n_boot, dtype=np.float64)
+    eta_draws = np.empty(n_boot, dtype=np.float64)
+    for b in range(n_boot):
+        if b % 50 == 0:
+            jasp.check_cancelled()
+        idx = rng.integers(0, n, size=n)
+        _, epsi_b, eta_b = kruskal_wallis_stat(y[idx], g_codes[idx], k)
+        epsi_draws[b] = epsi_b
+        eta_draws[b] = eta_b
+    return epsi_draws, eta_draws
+
+
+@jasp.step(cache="auto")
+def _anova_dunn_factor_step(
+    df_sub: pl.DataFrame,
+    dep_col: str,
+    fac: str,
+) -> dict[str, Any] | None:
+    """Dunn's pairwise post-hoc comparisons for a single factor."""
+    if fac not in df_sub.columns:
+        return None
+    y = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    n = len(y)
+    col_s = df_sub.get_column(fac)
+    g_arr = col_s.cast(pl.String).to_numpy()
+    lvls = jasp.factor_levels(col_s)
+    k = len(lvls)
+    if k < 2:
+        return None
+    ranks = stats.rankdata(y, method="average")
+    _, counts = np.unique(ranks, return_counts=True)
+    tie_corr = float(np.sum(counts**3 - counts)) / (12.0 * max(n - 1, 1))
+    base_var = n * (n + 1.0) / 12.0 - tie_corr
+    ns_g = [int(np.sum(g_arr == lv)) for lv in lvls]
+    rm_g = [float(np.mean(ranks[g_arr == lv])) for lv in lvls]
+    pair_rows: list[dict[str, Any]] = []
+    p_raw_list: list[float] = []
+    for i in range(k):
+        for j in range(i + 1, k):
+            se = math.sqrt(max(base_var * (1.0 / ns_g[i] + 1.0 / ns_g[j]), 0.0))
+            z_val = (rm_g[i] - rm_g[j]) / se if se > 0.0 else float("nan")
+            pv = float(2.0 * stats.norm.sf(abs(z_val))) if math.isfinite(z_val) else float("nan")
+            rbs = mann_whitney_rank_biserial(y[g_arr == lvls[i]], y[g_arr == lvls[j]])
+            p_raw_list.append(pv)
+            pair_rows.append(
+                {
+                    "comparison": f"{lvls[i]} - {lvls[j]}",
+                    "z": z_val,
+                    "w_i": rm_g[i],
+                    "w_j": rm_g[j],
+                    "rbs": rbs,
+                    "p": pv,
+                }
             )
-        else:
-            epsi_lo = epsi_hi = eta_lo = eta_hi = float("nan")
-
-        kw_rows.append(
-            {
-                "factor": fac,
-                "statistic": H,
-                "df": df_k,
-                "p": float(res.pvalue),
-                "epsilon_sq": eps_sq,
-                "lowerEpsiCI": epsi_lo,
-                "upperEpsiCI": epsi_hi,
-                "eta_sq": eta_sq,
-                "lowerEtaCI": eta_lo,
-                "upperEtaCI": eta_hi,
-            }
-        )
-
-        if want_dunn:
-            ranks = stats.rankdata(y, method="average")
-            _, counts = np.unique(ranks, return_counts=True)
-            tie_corr = float(np.sum(counts**3 - counts)) / (12.0 * max(n - 1, 1))
-            base_var = n * (n + 1.0) / 12.0 - tie_corr
-            ns_g = [int(np.sum(g_arr == lv)) for lv in lvls]
-            rm_g = [float(np.mean(ranks[g_arr == lv])) for lv in lvls]
-            pair_rows: list[dict[str, Any]] = []
-            p_raw_list: list[float] = []
-            for i in range(k):
-                for j in range(i + 1, k):
-                    se = math.sqrt(max(base_var * (1.0 / ns_g[i] + 1.0 / ns_g[j]), 0.0))
-                    z_val = (rm_g[i] - rm_g[j]) / se if se > 0.0 else float("nan")
-                    pv = float(2.0 * stats.norm.sf(abs(z_val))) if math.isfinite(z_val) else float("nan")
-                    rbs = mann_whitney_rank_biserial(y[g_arr == lvls[i]], y[g_arr == lvls[j]])
-                    p_raw_list.append(pv)
-                    pair_rows.append(
-                        {
-                            "comparison": f"{lvls[i]} - {lvls[j]}",
-                            "z": z_val,
-                            "w_i": rm_g[i],
-                            "w_j": rm_g[j],
-                            "rbs": rbs,
-                            "p": pv,
-                        }
-                    )
-            p_arr = np.array(p_raw_list, dtype=np.float64)
-            p_bonf = adjust_pvalues(p_arr, "bonferroni")
-            p_holm = adjust_pvalues(p_arr, "holm")
-            for idx, r in enumerate(pair_rows):
-                r["p_bonf"] = float(p_bonf[idx])
-                r["p_holm"] = float(p_holm[idx])
-            dunn_tables.append({"factor": fac, "rows": pair_rows})
-
-    return {"kw": kw_rows, "dunn": dunn_tables}
+    p_arr = np.array(p_raw_list, dtype=np.float64)
+    p_bonf = adjust_pvalues(p_arr, "bonferroni")
+    p_holm = adjust_pvalues(p_arr, "holm")
+    for idx, r in enumerate(pair_rows):
+        r["p_bonf"] = float(p_bonf[idx])
+        r["p_holm"] = float(p_holm[idx])
+    return {"factor": fac, "rows": pair_rows}
 
 
 # ── Shared ANOVA / ANCOVA Runner ─────────────────────────────────────────────
@@ -1747,11 +1928,27 @@ def _run_anova_ancova(
         term_comps,
         opts.sumOfSquares,
         wls_col,
-        want_none,
-        want_brown,
-        want_welch,
-        opts.homogeneityTests,
     )
+    anova_blocks: list[tuple[str, list[dict[str, Any]], float]] = []
+    if want_none:
+        anova_blocks.append(("None", core["term_rows"], float(core["df_res"])))
+    welch_zero_var_factor: str | None = None
+    welch_zero_var_levels: list[str] = []
+    if (want_brown or want_welch) and len(term_comps) == 1 and len(term_comps[0]) == 1:
+        f_col_ow = term_comps[0][0]
+        if f_col_ow in all_facs:
+            df_ow = df_clean.select([dep_col, f_col_ow])
+            lvls_ow = core["factor_levels"][f_col_ow]
+            base_row_ow = core["term_rows"][0]
+            if want_brown:
+                anova_blocks.append(
+                    _anova_brown_forsythe_step(df_ow, dep_col, f_col_ow, lvls_ow, base_row_ow)
+                )
+            if want_welch:
+                w_blk, welch_zero_var_factor, welch_zero_var_levels = _anova_welch_step(
+                    df_ow, dep_col, f_col_ow, lvls_ow, base_row_ow
+                )
+                anova_blocks.append(w_blk)
 
     # ── 1. Main ANOVA / ANCOVA Table ────────────────────────────────────────
     show_corr = (not is_ancova) and (want_brown or want_welch)
@@ -1847,7 +2044,7 @@ def _run_anova_ancova(
 
     keep_keys = [c.key for c in cols]
     anova_rows: list[dict[str, Any]] = []
-    for corr_name, block_rows, block_df_res in core["blocks"]:
+    for corr_name, block_rows, block_df_res in anova_blocks:
         enriched = _enrich_table_with_effect_sizes(
             block_rows,
             core["ss_res"],
@@ -1894,11 +2091,11 @@ def _run_anova_ancova(
 
     ss_roman = {"type1": "I", "type2": "II", "type3": "III"}[opts.sumOfSquares]
     anova_fns = [jasp.Footnote(id="fn_ss", text=f"Type {ss_roman} Sum of Squares")]
-    if core.get("welch_zero_var_levels"):
+    if welch_zero_var_levels and welch_zero_var_factor is not None:
         wf_disp = display_map.get(
-            core["welch_zero_var_factor"], jg.decode_label(core["welch_zero_var_factor"])
+            welch_zero_var_factor, jg.decode_label(welch_zero_var_factor)
         )
-        lv_str = ", ".join(core["welch_zero_var_levels"])
+        lv_str = ", ".join(welch_zero_var_levels)
         anova_fns.append(
             jasp.Footnote(
                 id="fn_welch_zv",
@@ -1948,8 +2145,14 @@ def _run_anova_ancova(
         )
 
     # ── 3. Assumptions: Levene's & Factor-Covariate Independence ────────────
-    if opts.homogeneityTests and core["levene"] is not None:
-        lv = dict(core["levene"])
+    if opts.homogeneityTests and opts.fixedFactors:
+        lv_res = _anova_levene_step(
+            df_clean.select(list(opts.fixedFactors)),
+            core["raw_residuals"],
+            opts.fixedFactors,
+        )
+        if lv_res is not None:
+            lv = dict(lv_res)
         lv_cols = [
             jasp.TableColumn(key="f_val", label="F", type="number"),
             jasp.TableColumn(key="df1", label="df1", type="number"),
@@ -2024,18 +2227,32 @@ def _run_anova_ancova(
         if c.variable and c.contrast != "none"
     ]
     if contrasts_spec:
-        c_res = _anova_contrasts_step(
-            df_clean,
-            dep_col,
-            all_facs,
-            covs,
-            term_comps,
-            wls_col,
-            contrasts_spec,
-            opts.customContrasts,
-            opts.contrastCiLevel,
-            opts.sumOfSquares,
-        )
+        c_res: list[dict[str, Any]] = []
+        for cs in contrasts_spec:
+            vs_raw = cs["variable"]
+            vs_c = [str(v) for v in vs_raw] if isinstance(vs_raw, (list, tuple)) else [str(vs_raw)]
+            ct_c = str(cs["contrast"])
+            matched_custom = (
+                [
+                    e
+                    for e in opts.customContrasts
+                    if len(coerce_components(e.get("value"))) == len(vs_c)
+                    and set(coerce_components(e.get("value"))) == set(vs_c)
+                ]
+                if ct_c == "custom"
+                else []
+            )
+            c_item = _anova_contrast_item_step(
+                core,
+                all_facs,
+                covs,
+                term_comps,
+                vs_c,
+                ct_c,
+                matched_custom,
+            )
+            if c_item is not None:
+                c_res.append(_finalize_anova_contrast_ci(c_item, opts.contrastCiLevel))
         cpct = int(round(opts.contrastCiLevel * 100))
         for item in c_res:
             vs = item["variables"]
@@ -2137,24 +2354,71 @@ def _run_anova_ancova(
         primary_pkey = active_pkeys[0] if active_pkeys else "p_raw"
         any_corr_enabled = bool(active_pkeys)
 
-        ph_res = _anova_posthoc_step(
-            df_clean,
-            dep_col,
-            all_facs,
-            covs,
-            term_comps,
-            wls_col,
-            opts.postHocTerms,
-            opts.postHocCiLevel,
-            opts.sumOfSquares,
-            primary_corr=primary_pkey,
-            any_corr_enabled=any_corr_enabled,
-            want_dunnet=opts.postHocTypeDunnet,
-            want_games=opts.postHocTypeGames,
-            want_conditional=opts.postHocConditionalTable,
-            bootstrap=opts.postHocTypeStandardBootstrap,
-            bootstrap_samples=opts.postHocTypeStandardBootstrapSamples,
+        ph_boot_bundle: dict[str, Any] | None = None
+        if opts.postHocTypeStandardBootstrap and opts.postHocTypeStandardBootstrapSamples >= 2:
+            ph_boot_bundle = _anova_bootstrap_fits_step(
+                df_clean,
+                dep_col,
+                all_facs,
+                covs,
+                term_comps,
+                opts.sumOfSquares,
+                wls_col,
+                core["factor_levels"],
+                opts.postHocTypeStandardBootstrapSamples,
+            )
+
+        ph_terms_out: list[dict[str, Any]] = []
+        for vars_raw in opts.postHocTerms:
+            ph_base = _anova_posthoc_term_step(
+                core,
+                all_facs,
+                covs,
+                term_comps,
+                vars_raw,
+            )
+            if ph_base is None:
+                continue
+            cond_raw: list[dict[str, Any]] | None = None
+            if opts.postHocConditionalTable and len(ph_base["vars"]) >= 2:
+                cond_raw = _anova_posthoc_cond_term_step(
+                    core,
+                    all_facs,
+                    covs,
+                    term_comps,
+                    vars_raw,
+                )
+            ph_terms_out.append(
+                _finalize_anova_posthoc_term(
+                    ph_base,
+                    opts.postHocCiLevel,
+                    primary_pkey,
+                    any_corr_enabled,
+                    boot_bundle=ph_boot_bundle,
+                    cond_raw=cond_raw,
+                )
+            )
+
+        flat_ph_vars = list(
+            dict.fromkeys(
+                v for t in opts.postHocTerms for v in t if v in core["factor_levels"]
+            )
         )
+        dunnet_tables: list[dict[str, Any]] = []
+        if opts.postHocTypeDunnet:
+            for dv in flat_ph_vars:
+                dn_base = _anova_dunnett_factor_step(df_clean.select([dep_col, dv]), dep_col, dv)
+                if dn_base is not None:
+                    dunnet_tables.append(_finalize_dunnett_ci(dn_base, opts.postHocCiLevel))
+
+        games_tables: list[dict[str, Any]] = []
+        if opts.postHocTypeGames:
+            for gv in flat_ph_vars:
+                gh_base = _anova_games_factor_step(df_clean.select([dep_col, gv]), dep_col, gv)
+                if gh_base is not None:
+                    games_tables.append(_finalize_games_ci(gh_base, opts.postHocCiLevel))
+
+        ph_res = {"terms": ph_terms_out, "dunnet": dunnet_tables, "games": games_tables}
         ph_pct = int(round(opts.postHocCiLevel * 100))
 
         def _sig_flag(p_val: float) -> str:
@@ -2373,21 +2637,38 @@ def _run_anova_ancova(
 
     # ── 6. Marginal Means ───────────────────────────────────────────────────
     if opts.marginalMeanTerms:
-        mm_res = _anova_marginal_means_step(
-            df_clean,
-            dep_col,
-            all_facs,
-            covs,
-            term_comps,
-            wls_col,
-            opts.marginalMeanTerms,
-            opts.marginalMeanCiCorrection,
-            0.95,
-            opts.sumOfSquares,
-            bootstrap=opts.marginalMeanBootstrap,
-            bootstrap_samples=opts.marginalMeanBootstrapSamples,
-        )
         is_boot_mm = bool(opts.marginalMeanBootstrap)
+        mm_boot_bundle: dict[str, Any] | None = None
+        if is_boot_mm and opts.marginalMeanBootstrapSamples >= 2:
+            mm_boot_bundle = _anova_bootstrap_fits_step(
+                df_clean,
+                dep_col,
+                all_facs,
+                covs,
+                term_comps,
+                opts.sumOfSquares,
+                wls_col,
+                core["factor_levels"],
+                opts.marginalMeanBootstrapSamples,
+            )
+        mm_res: list[dict[str, Any]] = []
+        for vars_raw in opts.marginalMeanTerms:
+            mm_base = _anova_mm_term_step(
+                core,
+                all_facs,
+                covs,
+                term_comps,
+                vars_raw,
+            )
+            if mm_base is not None:
+                mm_res.append(
+                    _finalize_anova_mm_term(
+                        mm_base,
+                        opts.marginalMeanCiCorrection,
+                        0.95,
+                        boot_bundle=mm_boot_bundle,
+                    )
+                )
         for item in mm_res:
             vs = item["vars"]
             t_lbl = term_display_str(vs, display_map)
@@ -2443,7 +2724,7 @@ def _run_anova_ancova(
     m2 = opts.simpleMainEffectModeratorFactorTwo
     if sf and m1 and sf in df_clean.columns and m1 in df_clean.columns:
         use_m2 = m2 if (m2 and m2 in df_clean.columns and m2 != m1) else ""
-        se_res = _anova_simple_effects_step(
+        se_raw = _anova_simple_effects_step(
             df_clean,
             dep_col,
             all_facs,
@@ -2457,8 +2738,11 @@ def _run_anova_ancova(
             sf,
             m1,
             use_m2,
-            opts.simpleEffectSizeCiLevel,
         )
+        se_res = {
+            "rows": _finalize_simple_effects_ci(se_raw, opts.simpleEffectSizeCiLevel),
+            "missing_cells": se_raw["missing_cells"],
+        }
         se_cols = [
             jasp.TableColumn(
                 key="mod1",
@@ -2529,14 +2813,39 @@ def _run_anova_ancova(
 
     # ── 8. Kruskal-Wallis & Dunn Nonparametric ──────────────────────────────
     if opts.kruskalWallisFactors:
-        kw_res = _anova_kruskal_step(
-            df_clean,
-            dep_col,
-            opts.kruskalWallisFactors,
-            want_dunn=opts.postHocTypeDunn,
-            kruskal_ci_level=opts.kruskalCiLevel,
-            want_es_cis=bool(opts.kruskalEffectSizeEstimates),
-        )
+        kw_rows_out: list[dict[str, Any]] = []
+        dunn_tables_out: list[dict[str, Any]] = []
+        q_lo = (1.0 - float(opts.kruskalCiLevel)) / 2.0
+        q_hi = 1.0 - q_lo
+        for fac in opts.kruskalWallisFactors:
+            if fac not in df_clean.columns:
+                continue
+            df_kw = df_clean.select([dep_col, fac])
+            kw_item = _anova_kruskal_factor_step(df_kw, dep_col, fac)
+            if kw_item is None:
+                continue
+            row_kw = dict(kw_item)
+            if opts.kruskalEffectSizeEstimates:
+                epsi_draws, eta_draws = _anova_kruskal_boot_draws_step(
+                    df_kw, dep_col, fac, n_boot=1000, seed=1
+                )
+                ev = epsi_draws[np.isfinite(epsi_draws)]
+                tv = eta_draws[np.isfinite(eta_draws)]
+                row_kw["lowerEpsiCI"] = float(np.quantile(ev, q_lo)) if len(ev) > 0 else float("nan")
+                row_kw["upperEpsiCI"] = float(np.quantile(ev, q_hi)) if len(ev) > 0 else float("nan")
+                row_kw["lowerEtaCI"] = float(np.quantile(tv, q_lo)) if len(tv) > 0 else float("nan")
+                row_kw["upperEtaCI"] = float(np.quantile(tv, q_hi)) if len(tv) > 0 else float("nan")
+            else:
+                row_kw["lowerEpsiCI"] = float("nan")
+                row_kw["upperEpsiCI"] = float("nan")
+                row_kw["lowerEtaCI"] = float("nan")
+                row_kw["upperEtaCI"] = float("nan")
+            kw_rows_out.append(row_kw)
+            if opts.postHocTypeDunn:
+                dt_item = _anova_dunn_factor_step(df_kw, dep_col, fac)
+                if dt_item is not None:
+                    dunn_tables_out.append(dt_item)
+        kw_res = {"kw": kw_rows_out, "dunn": dunn_tables_out}
         kw_ignored = (
             len(set([*all_facs, *covs, *opts.kruskalWallisFactors])) >= 2
         )
