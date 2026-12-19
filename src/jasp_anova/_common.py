@@ -851,15 +851,21 @@ def _build_multi_series_descriptives_chart(
     width: int = 460,
     height: int = 300,
 ) -> alt.LayerChart:
-    """Theme-free Vega-Lite v6 multi-series interval plot with shared legend & axis titles."""
+    """Theme-free Vega-Lite v6 multi-series interval plot via `jasp_graphs.multi_series_interval`."""
     err_lbl = "SE" if err_type == "se" else f"{int(round(ci_level * 100))}% CI"
-    y_title = f"{y_label} ({err_lbl})" if show_err else y_label
 
-    pdf_rows: list[dict[str, Any]] = []
+    xs: list[str] = []
+    ser: list[str] = []
+    est: list[float] = []
+    los: list[float] = []
+    his: list[float] = []
     for r in rows:
         mean = float(r["mean"])
         if not math.isfinite(mean):
             continue
+        xs.append(str(r[x_col]))
+        ser.append(str(r[lines_col]))
+        est.append(mean)
         if show_err:
             if err_type == "se":
                 se = float(r["se"]) if math.isfinite(float(r["se"])) else 0.0
@@ -867,98 +873,24 @@ def _build_multi_series_descriptives_chart(
             else:
                 lo = float(r["ci_lo"]) if math.isfinite(float(r["ci_lo"])) else mean
                 hi = float(r["ci_hi"]) if math.isfinite(float(r["ci_hi"])) else mean
-        else:
-            lo = hi = mean
-        pdf_rows.append(
-            {
-                "x": str(r[x_col]),
-                "series": str(r[lines_col]),
-                "mean": mean,
-                "lo": lo,
-                "hi": hi,
-                "n": int(r["n"]),
-            }
-        )
-    pdf = pl.DataFrame(pdf_rows)
+            los.append(lo)
+            his.append(hi)
 
-    x_enc = alt.X("x:N", title=x_label, sort=x_order)
-    col_enc = alt.Color(
-        "series:N",
-        title=lines_label,
-        sort=lines_order,
-        legend=alt.Legend(title=lines_label),
-    )
-    shp_enc = alt.Shape(
-        "series:N",
-        title=lines_label,
-        sort=lines_order,
-        legend=alt.Legend(title=lines_label),
-    )
-    y_scale = alt.Scale(zero=False)
-
-    layers: list[alt.Chart] = []
-    if show_err:
-        layers.append(
-            alt.Chart(pdf)
-            .mark_rule(strokeWidth=1.5)
-            .encode(
-                x=x_enc,
-                y=alt.Y("lo:Q", title=y_title, scale=y_scale),
-                y2="hi:Q",
-                color=col_enc,
-            )
-        )
-        layers.append(
-            alt.Chart(pdf)
-            .mark_tick(thickness=1.5, size=10, orient="horizontal")
-            .encode(
-                x=x_enc,
-                y=alt.Y("lo:Q", title=y_title, scale=y_scale),
-                color=col_enc,
-            )
-        )
-        layers.append(
-            alt.Chart(pdf)
-            .mark_tick(thickness=1.5, size=10, orient="horizontal")
-            .encode(
-                x=x_enc,
-                y=alt.Y("hi:Q", title=y_title, scale=y_scale),
-                color=col_enc,
-            )
-        )
-
-    layers.append(
-        alt.Chart(pdf)
-        .mark_line(strokeWidth=2.0)
-        .encode(
-            x=x_enc,
-            y=alt.Y("mean:Q", title=y_title, scale=y_scale),
-            color=col_enc,
-        )
-    )
-    layers.append(
-        alt.Chart(pdf)
-        .mark_point(filled=True, size=75)
-        .encode(
-            x=x_enc,
-            y=alt.Y("mean:Q", title=y_title, scale=y_scale),
-            color=col_enc,
-            shape=shp_enc,
-            tooltip=[
-                alt.Tooltip("x:N", title=x_label),
-                alt.Tooltip("series:N", title=lines_label),
-                alt.Tooltip("mean:Q", format=".3f", title="Mean"),
-                alt.Tooltip("lo:Q", format=".3f", title=f"{err_lbl} Lower"),
-                alt.Tooltip("hi:Q", format=".3f", title=f"{err_lbl} Upper"),
-                alt.Tooltip("n:Q", title="N"),
-            ],
-        )
-    )
-    return (
-        alt.layer(*layers)
-        .resolve_scale(color="shared", shape="shared")
-        .resolve_legend(color="shared", shape="shared")
-        .properties(width=width, height=height)
+    return jg.multi_series_interval(
+        x=xs,
+        estimates=est,
+        series=ser,
+        ci_lower=los if show_err else None,
+        ci_upper=his if show_err else None,
+        x_order=[str(v) for v in x_order],
+        series_order=[str(v) for v in lines_order],
+        x_label=x_label,
+        value_label=y_label,
+        series_label=lines_label,
+        interval_label=err_lbl if show_err else "",
+        connect=True,
+        width=width,
+        height=height,
     )
 
 
@@ -1504,6 +1436,8 @@ def qq_plot_with_cri(
     upper: np.ndarray | None = None,
     row_ids: Sequence[int] | None = None,
     y_label: str = "Standardized Residuals",
+    standardize: bool = True,
+    ci_level: float = 0.95,
     width: int = 440,
     height: int = 320,
 ) -> alt.LayerChart:
@@ -1513,6 +1447,7 @@ def qq_plot_with_cri(
             residuals=residuals,
             row_ids=row_ids,
             y_label=y_label,
+            standardize=standardize,
             width=width,
             height=height,
         )
@@ -1532,7 +1467,22 @@ def qq_plot_with_cri(
     rids = rids[mask]
     n = len(vals)
     if n < 2:
-        return jg.qq_plot(residuals=residuals, row_ids=row_ids, y_label=y_label, width=width, height=height)
+        return jg.qq_plot(
+            residuals=residuals,
+            row_ids=row_ids,
+            y_label=y_label,
+            standardize=standardize,
+            width=width,
+            height=height,
+        )
+
+    if standardize:
+        r_mu = float(np.mean(vals))
+        r_sd = float(np.std(vals, ddof=1))
+        if math.isfinite(r_sd) and r_sd > 0.0:
+            vals = (vals - r_mu) / r_sd
+            lo_a = (lo_a - r_mu) / r_sd
+            hi_a = (hi_a - r_mu) / r_sd
 
     # Match jaspGraphs::plotQQnorm: sort residuals ascending, theoretical quantiles by Blom/Filliben
     order = np.argsort(vals, kind="mergesort")
@@ -1545,9 +1495,6 @@ def qq_plot_with_cri(
     probs = np.array([(i + 1 - a) / (n + 1 - 2 * a) for i in range(n)], dtype=np.float64)
     theo = stats.norm.ppf(probs)
 
-    # Standardize all together against empirical residual SD if raw predictive resids passed
-    # Wait: match jaspGraphs::plotQQnorm(residuals, lower, upper, ablineColor="darkred"):
-    # y = x*sd + mean reference line through Q1/Q3 or (0, sd) on raw scale!
     pts_df = pl.DataFrame(
         {
             "_row_id": rids_s.tolist(),
@@ -1570,34 +1517,42 @@ def qq_plot_with_cri(
         }
     )
 
+    ci_pct = int(round(ci_level * 100)) if ci_level <= 1.0 else int(round(ci_level))
+    x_sc = alt.Scale(zero=False)
+    y_sc = alt.Scale(zero=False)
+
     err_bars = (
         alt.Chart(pts_df)
-        .mark_rule(color="#94a3b8", strokeWidth=1.0, opacity=0.7)
+        .mark_rule(color="#94a3b8", strokeWidth=1.0, opacity=0.7, clip=True)
         .encode(
-            x=alt.X("theoretical:Q", title="Theoretical Quantiles", scale=alt.Scale(zero=False)),
-            y=alt.Y("lower:Q", title=y_label, scale=alt.Scale(zero=False)),
+            x=alt.X("theoretical:Q", title="Theoretical Quantiles", scale=x_sc),
+            y=alt.Y("lower:Q", title=y_label, scale=y_sc),
             y2="upper:Q",
         )
     )
     ref_line = (
         alt.Chart(ref_df)
-        .mark_line(color="#8B0000", strokeWidth=1.5)
-        .encode(x="x:Q", y="y:Q")
+        .mark_line(color="#8B0000", strokeWidth=1.5, clip=True)
+        .encode(
+            x=alt.X("x:Q", title="Theoretical Quantiles", scale=x_sc),
+            y=alt.Y("y:Q", title=y_label, scale=y_sc),
+        )
     )
     sel = alt.selection_point(name="jasp_select", fields=["_row_id"], toggle=True)
     pts = (
         alt.Chart(pts_df)
-        .mark_circle(size=45, color="#1f77b4", stroke="#0f172a", strokeWidth=0.6)
+        .mark_circle(color="#1f77b4", stroke="#0f172a", strokeWidth=0.6, clip=True)
         .encode(
-            x=alt.X("theoretical:Q", title="Theoretical Quantiles"),
-            y=alt.Y("sample:Q", title=y_label),
-            opacity=alt.condition(sel, alt.value(0.9), alt.value(0.25)),
+            x=alt.X("theoretical:Q", title="Theoretical Quantiles", scale=x_sc),
+            y=alt.Y("sample:Q", title=y_label, scale=y_sc),
+            opacity=alt.when(sel).then(alt.value(0.92)).otherwise(alt.value(0.25)),
+            size=alt.when(sel).then(alt.value(55)).otherwise(alt.value(36)),
             tooltip=[
                 alt.Tooltip("_row_id:Q", title="Row"),
                 alt.Tooltip("theoretical:Q", format=".3f", title="Theoretical Quantiles"),
                 alt.Tooltip("sample:Q", format=".3f", title="Sample Quantiles"),
-                alt.Tooltip("lower:Q", format=".3f", title="Lower 95% CrI"),
-                alt.Tooltip("upper:Q", format=".3f", title="Upper 95% CrI"),
+                alt.Tooltip("lower:Q", format=".3f", title=f"Lower {ci_pct}% CrI"),
+                alt.Tooltip("upper:Q", format=".3f", title=f"Upper {ci_pct}% CrI"),
             ],
         )
         .add_params(sel)

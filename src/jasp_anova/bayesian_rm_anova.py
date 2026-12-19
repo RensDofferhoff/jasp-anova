@@ -1979,45 +1979,28 @@ def _build_factorial_descriptives_chart(
             item["series"] = str(r[lines_factor])
         rows.append(item)
 
-    df = pl.DataFrame(rows)
     ci_pct = int(round(ci_level * 100))
-    y_title = y_label or (f"Dependent ({ci_pct}% CI)" if ci_enabled else "Dependent")
 
     if lines_factor and lines_factor != x_factor:
-        line_order = cell_df.get_column(lines_factor).unique(maintain_order=True).to_list()
+        line_order = [str(v) for v in cell_df.get_column(lines_factor).unique(maintain_order=True).to_list()]
         line_title = jg.decode_label(lines_factor)
         x_title = jg.decode_label(x_factor)
-        base = alt.Chart(df).encode(
-            x=alt.X("x:N", title=x_title, sort=x_order),
-            color=alt.Color("series:N", title=line_title, sort=line_order),
+        return jg.multi_series_interval(
+            x=[r["x"] for r in rows],
+            estimates=[r["mean"] for r in rows],
+            series=[r["series"] for r in rows],
+            ci_lower=[r["lo"] for r in rows] if ci_enabled else None,
+            ci_upper=[r["hi"] for r in rows] if ci_enabled else None,
+            x_order=[str(v) for v in x_order],
+            series_order=line_order,
+            x_label=x_title,
+            value_label=y_label or "Dependent",
+            series_label=line_title,
+            interval_label=f"{ci_pct}% CI" if ci_enabled else "",
+            connect=True,
+            width=460,
+            height=300,
         )
-        layers: list[alt.Chart] = [
-            base.mark_line(strokeWidth=2.0).encode(
-                y=alt.Y("mean:Q", title=y_title, scale=alt.Scale(zero=False))
-            )
-        ]
-        if ci_enabled:
-            layers.append(
-                base.mark_errorbar(ticks={"size": 10}, rule={"strokeWidth": 1.5}).encode(
-                    y=alt.Y("lo:Q", title=y_title, scale=alt.Scale(zero=False)),
-                    y2="hi:Q",
-                )
-            )
-        layers.append(
-            base.mark_point(filled=True, size=80).encode(
-                y=alt.Y("mean:Q", title=y_title),
-                shape=alt.Shape("series:N", title=line_title, sort=line_order),
-                tooltip=[
-                    alt.Tooltip("x:N", title=x_title),
-                    alt.Tooltip("series:N", title=line_title),
-                    alt.Tooltip("mean:Q", format=".3f", title="Mean"),
-                    alt.Tooltip("lo:Q", format=".3f", title="Lower"),
-                    alt.Tooltip("hi:Q", format=".3f", title="Upper"),
-                    alt.Tooltip("n:Q", title="N"),
-                ],
-            )
-        )
-        return alt.layer(*layers).properties(width=width, height=height)
 
     # Single-factor case: use shared `jasp_graphs.descriptives_interval`!
     return jg.descriptives_interval(
@@ -2028,8 +2011,8 @@ def _build_factorial_descriptives_chart(
         group_label=x_factor,
         value_label=y_label or "Dependent",
         interval_label=f"{ci_pct}% CI" if ci_enabled else "",
-        width=width,
-        height=height,
+        width=440,
+        height=300,
     )
 
 
@@ -2066,31 +2049,91 @@ def _build_marginal_posterior_plots(
             lo_all = min(min(s.ci_lower, s.mean - 3.5 * max(s.sd, 1e-3)) for _, s in items)
             hi_all = max(max(s.ci_upper, s.mean + 3.5 * max(s.sd, 1e-3)) for _, s in items)
             grid = np.linspace(lo_all, hi_all, 160)
+            max_d = 0.0
             for lvl, s in items:
-                dens = _eval_summary_density(grid, s)
+                dens = np.maximum(_eval_summary_density(grid, s), 0.0)
+                if len(dens) > 0:
+                    max_d = max(max_d, float(np.max(dens)))
                 for xv, dv in zip(grid.tolist(), dens.tolist()):
                     rows.append({"x": xv, "density": dv, "level": lvl})
+            if not rows or max_d <= 0.0:
+                continue
             df = pl.DataFrame(rows)
-            zero_rule = alt.Chart(pl.DataFrame({"x": [0.0]})).mark_rule(
-                strokeDash=[4, 4], opacity=0.55
-            ).encode(x="x:Q")
-            curves = (
+            n_lv = len(items)
+            lvl_ord = [lvl for lvl, _ in items]
+            y_bars = [max_d * (1.06 + 0.055 * k) for k in range(n_lv)]
+            cri_df = pl.DataFrame(
+                [
+                    {
+                        "level": lvl,
+                        "mean": float(s.mean),
+                        "ci_lo": float(s.ci_lower),
+                        "ci_hi": float(s.ci_upper),
+                        "y": y_bars[idx],
+                    }
+                    for idx, (lvl, s) in enumerate(items)
+                ]
+            )
+            x_sc = alt.Scale(zero=False)
+            y_sc = alt.Scale(zero=True)
+            col_enc = alt.Color(
+                "level:N",
+                title="Level",
+                sort=lvl_ord,
+                legend=alt.Legend(title="Level"),
+            )
+            layers_g: list[alt.Chart] = []
+            if lo_all < 0.0 < hi_all:
+                layers_g.append(
+                    alt.Chart(pl.DataFrame({"x": [0.0]}))
+                    .mark_rule(strokeDash=[5, 4], opacity=0.65, strokeWidth=1.2, clip=True)
+                    .encode(x=alt.X("x:Q", title=dec_var, scale=x_sc))
+                )
+            layers_g.append(
                 alt.Chart(df)
-                .mark_line(strokeWidth=2.0)
+                .mark_line(strokeWidth=2.0, clip=True)
                 .encode(
-                    x=alt.X("x:Q", title=f"Effect ({dec_var})"),
-                    y=alt.Y("density:Q", title="Posterior Density"),
-                    color=alt.Color(
-                        "level:N", title="Level", sort=[lvl for lvl, _ in items]
-                    ),
+                    x=alt.X("x:Q", title=dec_var, scale=x_sc),
+                    y=alt.Y("density:Q", title="Posterior Density", scale=y_sc),
+                    color=col_enc,
                     tooltip=[
                         alt.Tooltip("level:N", title="Level"),
-                        alt.Tooltip("x:Q", format=".3f", title="Value"),
-                        alt.Tooltip("density:Q", format=".4f", title="Density"),
+                        alt.Tooltip("x:Q", format=".3f", title=dec_var),
+                        alt.Tooltip("density:Q", format=".4f", title="Posterior Density"),
                     ],
                 )
             )
-            chart = alt.layer(zero_rule, curves).properties(width=460, height=300)
+            layers_g.append(
+                alt.Chart(cri_df)
+                .mark_rule(strokeWidth=1.8, clip=True)
+                .encode(
+                    x=alt.X("ci_lo:Q", title=dec_var, scale=x_sc),
+                    x2="ci_hi:Q",
+                    y=alt.Y("y:Q", title="Posterior Density", scale=y_sc),
+                    color=col_enc,
+                )
+            )
+            layers_g.append(
+                alt.Chart(cri_df)
+                .mark_point(filled=True, size=60, clip=True)
+                .encode(
+                    x=alt.X("mean:Q", title=dec_var, scale=x_sc),
+                    y=alt.Y("y:Q", title="Posterior Density", scale=y_sc),
+                    color=col_enc,
+                    tooltip=[
+                        alt.Tooltip("level:N", title="Level"),
+                        alt.Tooltip("mean:Q", format=".3f", title="Mean"),
+                        alt.Tooltip("ci_lo:Q", format=".3f", title=f"Lower {ci_pct}% CrI"),
+                        alt.Tooltip("ci_hi:Q", format=".3f", title=f"Upper {ci_pct}% CrI"),
+                    ],
+                )
+            )
+            chart = (
+                alt.layer(*layers_g)
+                .resolve_scale(color="shared")
+                .resolve_legend(color="shared")
+                .properties(width=460, height=300)
+            )
             report.plot(
                 f"{prefix}/{var}",
                 f"{title_prefix} — {dec_var}",
@@ -2104,92 +2147,71 @@ def _build_marginal_posterior_plots(
                 lo_g = min(s.ci_lower, s.mean - 4.0 * sd)
                 hi_g = max(s.ci_upper, s.mean + 4.0 * sd)
                 grid = np.linspace(lo_g, hi_g, 160)
-                dens = _eval_summary_density(grid, s)
-                df = pl.DataFrame({"x": grid.tolist(), "density": dens.tolist()})
-                max_d = float(np.max(dens))
-                area = (
-                    alt.Chart(df)
-                    .mark_area(opacity=0.25, line={"strokeWidth": 2.0})
-                    .encode(
-                        x=alt.X("x:Q", title=f"{dec_var} ({lvl})" if lvl != var else dec_var),
-                        y=alt.Y("density:Q", title="Posterior Density", scale=alt.Scale(domain=[0.0, max_d * 1.18])),
-                        tooltip=[
-                            alt.Tooltip("x:Q", format=".3f", title="Value"),
-                            alt.Tooltip("density:Q", format=".4f", title="Density"),
-                        ],
-                    )
+                dens = np.maximum(_eval_summary_density(grid, s), 0.0)
+                x_title = f"{dec_var} ({lvl})" if lvl != var else dec_var
+                is_intercept = dec_var == "Intercept"
+                chart = jg.marginal_posterior(
+                    grid,
+                    dens,
+                    point_estimate=float(s.mean),
+                    point_label="Mean",
+                    ci_lower=float(s.ci_lower),
+                    ci_upper=float(s.ci_upper),
+                    ci_level=ci_level,
+                    zero_line=(not is_intercept) and (lo_g < 0.0 < hi_g),
+                    parameter_label=x_title,
+                    y_label="Posterior Density",
+                    x_domain=None,
+                    width=460,
+                    height=300,
                 )
-                bar_y = max_d * 1.09
-                cri_df = pl.DataFrame([{"lo": s.ci_lower, "hi": s.ci_upper, "mean": s.mean, "y": bar_y}])
-                cri_rule = alt.Chart(cri_df).mark_rule(strokeWidth=2.0).encode(x="lo:Q", x2="hi:Q", y="y:Q")
-                cri_pt = (
-                    alt.Chart(cri_df)
-                    .mark_point(filled=True, size=65)
-                    .encode(
-                        x="mean:Q",
-                        y="y:Q",
-                        tooltip=[
-                            alt.Tooltip("mean:Q", format=".3f", title="Mean"),
-                            alt.Tooltip("lo:Q", format=".3f", title=f"{ci_pct}% CrI Lower"),
-                            alt.Tooltip("hi:Q", format=".3f", title=f"{ci_pct}% CrI Upper"),
-                        ],
-                    )
-                )
-                chart = alt.layer(area, cri_rule, cri_pt).properties(width=440, height=280)
                 slug = f"{var}_{lvl}" if lvl != var else var
                 ttl = f"{title_prefix} — {dec_var} ({lvl})" if lvl != var else f"{title_prefix} — {dec_var}"
-                report.plot(f"{prefix}/{slug}", ttl, chart, width=440, height=280)
+                report.plot(f"{prefix}/{slug}", ttl, chart, width=460, height=300)
 
 
 def _build_rsq_plot(post: PosteriorFitResult, ci_level: float) -> alt.LayerChart:
-    """Build Vega-Lite posterior R² distribution plot."""
+    """Build Vega-Lite posterior R² distribution plot via `jasp_graphs.marginal_posterior`."""
     sd = max(post.r_squared_sd, 1e-3)
     lo = max(0.0, post.r_squared_mean - 4.0 * sd)
     hi = min(1.0, post.r_squared_mean + 4.0 * sd)
+    if hi - lo < 0.06:
+        mid = 0.5 * (lo + hi)
+        lo = max(0.0, mid - 0.03)
+        hi = min(1.0, mid + 0.03)
     if hi <= lo:
         lo, hi = 0.0, 1.0
-    grid = np.linspace(lo, hi, 160)
+    grid = np.linspace(lo, hi, 200)
     if post.r2_components:
         dens = np.zeros_like(grid, dtype=np.float64)
         for w_k, mu_k, sd_k in post.r2_components:
+            if float(mu_k) <= 1e-6 and float(sd_k) <= 1e-6:
+                continue
             dens += float(w_k) * stats.norm.pdf(grid, loc=float(mu_k), scale=max(float(sd_k), 1e-3))
+        if float(np.max(dens)) <= 0.0:
+            dens = stats.norm.pdf(grid, loc=post.r_squared_mean, scale=sd)
     else:
         dens = stats.norm.pdf(grid, loc=post.r_squared_mean, scale=sd)
-    max_d = float(np.max(dens)) if float(np.max(dens)) > 0 else 1.0
-    df = pl.DataFrame({"r2": grid.tolist(), "density": dens.tolist()})
-    ci_pct = int(round(ci_level * 100))
-
-    area = (
-        alt.Chart(df)
-        .mark_area(opacity=0.28, line={"strokeWidth": 2.0})
-        .encode(
-            x=alt.X("r2:Q", title="R²", scale=alt.Scale(domain=[lo, hi])),
-            y=alt.Y("density:Q", title="Posterior Density", scale=alt.Scale(domain=[0.0, max_d * 1.18])),
-            tooltip=[
-                alt.Tooltip("r2:Q", format=".3f", title="R²"),
-                alt.Tooltip("density:Q", format=".3f", title="Density"),
-            ],
-        )
+    dens = np.maximum(dens, 0.0)
+    if lo <= 1e-6:
+        dens[0] = 0.0
+    if hi >= 1.0 - 1e-6:
+        dens[-1] = 0.0
+    return jg.marginal_posterior(
+        grid,
+        dens,
+        point_estimate=float(post.r_squared_mean),
+        point_label="Mean R²",
+        ci_lower=float(post.r_squared_ci_lower),
+        ci_upper=float(post.r_squared_ci_upper),
+        ci_level=ci_level,
+        zero_line=False,
+        parameter_label="R²",
+        y_label="Posterior Density",
+        x_domain=None,
+        width=460,
+        height=300,
     )
-    bar_y = max_d * 1.09
-    cri_df = pl.DataFrame(
-        [{"lo": post.r_squared_ci_lower, "hi": post.r_squared_ci_upper, "mean": post.r_squared_mean, "y": bar_y}]
-    )
-    cri_rule = alt.Chart(cri_df).mark_rule(strokeWidth=2.0).encode(x="lo:Q", x2="hi:Q", y="y:Q")
-    cri_pt = (
-        alt.Chart(cri_df)
-        .mark_point(filled=True, size=70)
-        .encode(
-            x="mean:Q",
-            y="y:Q",
-            tooltip=[
-                alt.Tooltip("mean:Q", format=".3f", title="Mean R²"),
-                alt.Tooltip("lo:Q", format=".3f", title=f"{ci_pct}% CrI Lower"),
-                alt.Tooltip("hi:Q", format=".3f", title=f"{ci_pct}% CrI Upper"),
-            ],
-        )
-    )
-    return alt.layer(area, cri_rule, cri_pt).properties(width=460, height=300)
 
 
 @jasp.analysis("AnovaRepeatedMeasuresBayesian")
@@ -2572,7 +2594,9 @@ def anova_repeated_measures_bayesian(
                     lower=lo_qq,
                     upper=hi_qq,
                     row_ids=rids,
-                    y_label="Residuals",
+                    y_label="Standardized Residuals",
+                    standardize=True,
+                    ci_level=opts.credibleInterval,
                     width=440,
                     height=320,
                 ),
@@ -2702,7 +2726,9 @@ def anova_repeated_measures_bayesian(
                         lower=lo_sm,
                         upper=hi_sm,
                         row_ids=rids,
-                        y_label="Residuals",
+                        y_label="Standardized Residuals",
+                        standardize=True,
+                        ci_level=opts.credibleInterval,
                         width=440,
                         height=320,
                     ),
