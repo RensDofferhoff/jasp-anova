@@ -208,34 +208,7 @@ def coerce_rm_cells(raw: Any) -> list[str]:
 # ── Formatting & Label Safety Helpers ────────────────────────────────────────
 
 
-def vovk_sellke_mpr(p: float) -> float:
-    if not math.isfinite(p) or p < 0.0:
-        return float("nan")
-    if p == 0.0:
-        return float("inf")
-    if p >= math.exp(-1.0):
-        return 1.0
-    return 1.0 / (-math.e * p * math.log(p))
-
-
-def safe_exp(x: float) -> float:
-    if not math.isfinite(x):
-        if math.isnan(x):
-            return float("nan")
-        return float("inf") if x > 0.0 else 0.0
-    if x >= 709.78:
-        return float("inf")
-    if x <= -745.0:
-        return 0.0
-    return math.exp(x)
-
-
-def logsumexp(vals: list[float]) -> float:
-    finite = [v for v in vals if math.isfinite(v)]
-    if not finite:
-        return -math.inf
-    m = max(finite)
-    return m + math.log(sum(math.exp(v - m) for v in finite))
+# `vovk_sellke_mpr`, `safe_exp`, `logsumexp`, and BMA helpers are re-exported from `jasp_bayes` below.
 
 
 def build_display_map(data: jasp.Dataset, cols: list[str]) -> dict[str, str]:
@@ -1558,3 +1531,13 @@ def qq_plot_with_cri(
         .add_params(sel)
     )
     return (err_bars + ref_line + pts).properties(width=width, height=height)
+
+
+from jasp_bayes import (  # noqa: E402, F401
+    logsumexp,
+    safe_exp,
+    select_bma_models,
+    vovk_sellke_mpr,
+    weighted_empirical_kde,
+    weighted_empirical_quantiles,
+)

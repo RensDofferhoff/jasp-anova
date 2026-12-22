@@ -13,22 +13,21 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from scipy import stats
 
 import jasp
+import jasp_bayes as jbayes
 import jasp_graphs as jg
 
-from ._common import qq_plot_with_cri
+from ._common import (
+    qq_plot_with_cri,
+    select_bma_models,
+    weighted_empirical_quantiles,
+)
 
 SUBJECT_COL = "subject"
 INTERACTION_SEP = " ✻ "
 
 
 def _import_jaspbayes() -> Any:
-    try:
-        import jaspbayes_rs as jb  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise RuntimeError(
-            "jaspbayes_rs is required for Bayesian Repeated Measures ANOVA."
-        ) from exc
-    return jb
+    return jbayes.import_jaspbayes("Bayesian Repeated Measures ANOVA")
 
 
 def _unwrap_qml(val: Any) -> Any:
@@ -360,6 +359,7 @@ class PosteriorFitResult(BaseModel):
     n_samples: int
     r2_components: list[tuple[float, float, float]] = Field(default_factory=list)
     sig2_mean: float = 1.0
+    omitted_mass: float = 0.0
 
 
 class PostHocRow(BaseModel):
@@ -407,25 +407,8 @@ def _compute_random_slope_terms(rm_factor_names: list[str]) -> list[list[str]]:
     return slopes
 
 
-def _safe_exp(x: float) -> float:
-    """Overflow/underflow-safe `math.exp` matching Rust `f64::exp` semantics."""
-    if not math.isfinite(x):
-        if math.isnan(x):
-            return float("nan")
-        return float("inf") if x > 0.0 else 0.0
-    if x >= 709.78:
-        return float("inf")
-    if x <= -745.0:
-        return 0.0
-    return math.exp(x)
-
-
-def _logsumexp(vals: list[float]) -> float:
-    finite = [v for v in vals if math.isfinite(v)]
-    if not finite:
-        return -math.inf
-    m = max(finite)
-    return m + math.log(sum(math.exp(v - m) for v in finite))
+_safe_exp = jbayes.safe_exp
+_logsumexp = jbayes.logsumexp
 
 
 def _prepare_wide_dataframe(
@@ -1149,56 +1132,20 @@ def _compute_model_prior_weights(
     custom_priors: list[CustomPriorItem],
     enforce_marginality: bool = True,
 ) -> list[float]:
-    from math import lgamma
-
-    p = len(tested_terms)
-    weights: list[float] = []
     incl_map = {
-        frozenset(item.components): float(np.clip(item.inclusionProbability, 1e-6, 1.0 - 1e-6))
-        for item in custom_priors
+        frozenset(item.components): item.inclusionProbability for item in custom_priors
     }
-    descendants_map = {
-        _term_key(tt): [
-            _term_key(other)
-            for other in tested_terms
-            if len(other) < len(tt) and set(other) < set(tt)
-        ]
-        for tt in tested_terms
-    }
-    for m in models:
-        present = {_term_key(t) for t in m.terms} - nuis_keys
-        k = len(present)
-        if model_prior == "uniform":
-            weights.append(1.0)
-        elif model_prior in ("betaBinomial", "Wilson", "Castillo"):
-            log_w = (
-                lgamma(k + alpha)
-                + lgamma(p - k + beta)
-                - lgamma(alpha)
-                - lgamma(beta)
-                - lgamma(p + alpha + beta)
-                + lgamma(alpha + beta)
-            )
-            weights.append(math.exp(log_w))
-        elif model_prior == "Bernoulli":
-            weights.append((bernoulli_p**k) * ((1.0 - bernoulli_p) ** (p - k)))
-        elif model_prior == "custom" and incl_map:
-            prob = 1.0
-            for tt in tested_terms:
-                tk = _term_key(tt)
-                if enforce_marginality and any(
-                    d not in present for d in descendants_map.get(tk, ())
-                ):
-                    continue
-                pi = incl_map.get(frozenset(tt), 0.5)
-                prob *= pi if tk in present else (1.0 - pi)
-            weights.append(prob)
-        else:
-            weights.append(1.0)
-    total = sum(weights)
-    if model_prior == "custom" and total > 0.0:
-        return [w / total for w in weights]
-    return weights
+    return jbayes.compute_model_prior_weights(
+        [{frozenset(t) for t in m.terms if _term_key(t) not in nuis_keys} for m in models],
+        [(frozenset(tt), frozenset(tt)) for tt in tested_terms],
+        model_prior=model_prior if model_prior not in ("Wilson", "Castillo") else "betaBinomial",
+        alpha=alpha,
+        beta=beta,
+        bernoulli_p=bernoulli_p,
+        custom_incl_probs=incl_map,
+        enforce_marginality=enforce_marginality,
+        normalize=(model_prior == "custom"),
+    )
 
 
 def _is_subject_param(name: str) -> bool:
@@ -1275,10 +1222,13 @@ def sample_single_model_posterior(
         ci_level=ci_level,
         seed=seed,
     )
-    z_crit = float(stats.norm.ppf(1.0 - (1.0 - ci_level) / 2.0))
     r2_lo = float(post["r_squared_ci_lower"])
     r2_hi = float(post["r_squared_ci_upper"])
-    r2_sd = max((r2_hi - r2_lo) / (2.0 * z_crit), 0.0) if z_crit > 0 else 0.0
+    if "r_squared_sd" in post and math.isfinite(float(post["r_squared_sd"])):
+        r2_sd = max(float(post["r_squared_sd"]), 0.0)
+    else:
+        z_crit = float(stats.norm.ppf(1.0 - (1.0 - ci_level) / 2.0))
+        r2_sd = max((r2_hi - r2_lo) / (2.0 * z_crit), 0.0) if z_crit > 0 else 0.0
     sig2_mean = 1.0
     for s in post["summaries"]:
         if str(s["name"]) == "sig2":
@@ -1331,18 +1281,15 @@ def sample_model_averaged_posterior(
         wide_df, rm_factors, rm_cells, between_factors, covariates
     )
 
-    # Select models with non-negligible posterior weight (up to top 20 models)
-    active_models = sorted(
-        [m for m in fit.models if math.isfinite(m.post_prob) and m.post_prob >= 1e-4],
-        key=lambda m: m.post_prob,
-        reverse=True,
-    )[:20]
-    if not active_models:
-        active_models = fit.models[:1]
-
-    weights = np.array([max(m.post_prob, 0.0) for m in active_models], dtype=np.float64)
-    w_sum = float(weights.sum())
-    weights = (weights / w_sum) if w_sum > 0 else np.full(len(active_models), 1.0 / len(active_models))
+    # Select models by cumulative posterior mass (no arbitrary 20-model cap)
+    active_models, weights, omitted_mass = select_bma_models(
+        fit.models,
+        get_prob=lambda m: m.post_prob,
+        get_terms=lambda m: [_term_key(t) for t in m.terms],
+        target_mass=0.999,
+        min_prob=1e-5,
+        max_models=512,
+    )
 
     # Deduplicate all terms across active models so Rust scans the wide columns ONCE
     # and samples all active BMA models in parallel!
@@ -1379,6 +1326,7 @@ def sample_model_averaged_posterior(
         rscale_cont=rscale_cont,
         rscale_effects=rscale_effects,
         ci_level=ci_level,
+        return_samples=True,
     )
 
     per_model_posts: list[dict[str, Any]] = []
@@ -1396,7 +1344,7 @@ def sample_model_averaged_posterior(
                 all_param_order.append(nm)
         per_model_posts.append({"by_name": by_name, "post": post})
 
-    # Conditional BMA summaries matching JASP's `weightedMeans / weights` over active models
+    # Conditional BMA summaries using exact weighted empirical draws (zero normal approximation)
     rng = np.random.default_rng(seed)
     n_mix = 12000
     alpha = 1.0 - ci_level
@@ -1413,9 +1361,9 @@ def sample_model_averaged_posterior(
 
         mix_mean = 0.0
         mix_second = 0.0
-        draws_chunks: list[np.ndarray] = []
         components: list[tuple[float, float, float]] = []
-        cond_counts = rng.multinomial(n_mix, w_cond)
+        emp_arrays: list[np.ndarray] = []
+        emp_weights: list[float] = []
         for loc_i, model_idx in enumerate(active_indices):
             w_k = float(w_cond[loc_i])
             s = per_model_posts[model_idx]["by_name"][nm]
@@ -1424,9 +1372,10 @@ def sample_model_averaged_posterior(
             mix_mean += w_k * mu_i
             mix_second += w_k * (sd_i * sd_i + mu_i * mu_i)
             components.append((w_k, mu_i, sd_i))
-            cnt = int(cond_counts[loc_i])
-            if cnt > 0:
-                draws_chunks.append(rng.normal(mu_i, sd_i, size=cnt))
+            pd_map = per_model_posts[model_idx]["post"].get("param_draws") or {}
+            if nm in pd_map and len(pd_map[nm]) > 0:
+                emp_arrays.append(np.asarray(pd_map[nm], dtype=np.float64))
+                emp_weights.append(w_k)
 
         mix_var = max(mix_second - mix_mean * mix_mean, 0.0)
         mix_sd = math.sqrt(mix_var)
@@ -1435,7 +1384,21 @@ def sample_model_averaged_posterior(
             q_lo = float(only_s["ci_lower"])
             q_med = float(only_s["median"])
             q_hi = float(only_s["ci_upper"])
+        elif len(emp_arrays) == len(active_indices):
+            q_lo, q_med, q_hi = weighted_empirical_quantiles(
+                emp_arrays, emp_weights, [alpha / 2.0, 0.5, 1.0 - alpha / 2.0]
+            )
         else:
+            cond_counts = rng.multinomial(n_mix, w_cond)
+            draws_chunks = [
+                rng.normal(
+                    float(per_model_posts[m_i]["by_name"][nm]["mean"]),
+                    max(float(per_model_posts[m_i]["by_name"][nm]["sd"]), 0.0),
+                    size=int(cnt),
+                )
+                for m_i, cnt in zip(active_indices, cond_counts)
+                if int(cnt) > 0
+            ]
             draws = np.concatenate(draws_chunks) if draws_chunks else np.array([mix_mean])
             q_lo, q_med, q_hi = [
                 float(q) for q in np.quantile(draws, [alpha / 2.0, 0.5, 1.0 - alpha / 2.0])
@@ -1452,34 +1415,53 @@ def sample_model_averaged_posterior(
             )
         )
 
-    # Model-averaged R²
-    model_counts = rng.multinomial(n_mix, weights)
-    r2_chunks: list[np.ndarray] = []
+    # Model-averaged R² using exact empirical R² draws
     r2_mean = 0.0
     r2_second = 0.0
     r2_components: list[tuple[float, float, float]] = []
+    r2_emp_arrays: list[np.ndarray] = []
+    r2_emp_weights: list[float] = []
     sig2_mix = 0.0
-    for idx, cnt in enumerate(model_counts):
+    for idx, pm in enumerate(per_model_posts):
         w_i = float(weights[idx])
-        p_dict = per_model_posts[idx]["post"]
+        p_dict = pm["post"]
         m_r2 = float(p_dict["r_squared_mean"])
         lo_r2 = float(p_dict["r_squared_ci_lower"])
         hi_r2 = float(p_dict["r_squared_ci_upper"])
-        sd_r2 = max((hi_r2 - lo_r2) / (2.0 * z_crit), 0.0) if z_crit > 0 else 0.0
+        if "r_squared_sd" in p_dict and math.isfinite(float(p_dict["r_squared_sd"])):
+            sd_r2 = max(float(p_dict["r_squared_sd"]), 0.0)
+        else:
+            sd_r2 = max((hi_r2 - lo_r2) / (2.0 * z_crit), 0.0) if z_crit > 0 else 0.0
         r2_mean += w_i * m_r2
         r2_second += w_i * (sd_r2 * sd_r2 + m_r2 * m_r2)
         r2_components.append((w_i, m_r2, sd_r2))
+        rd = p_dict.get("r_squared_draws")
+        if rd is not None and len(rd) > 0:
+            r2_emp_arrays.append(np.asarray(rd, dtype=np.float64))
+            r2_emp_weights.append(w_i)
         s2_m = 1.0
         for ps in p_dict["summaries"]:
             if str(ps["name"]) == "sig2":
                 s2_m = max(float(ps["mean"]), 1e-12)
                 break
         sig2_mix += w_i * s2_m
-        if cnt > 0:
-            r2_chunks.append(np.clip(rng.normal(m_r2, sd_r2, size=int(cnt)), 0.0, 1.0))
 
-    r2_draws = np.concatenate(r2_chunks) if r2_chunks else np.array([r2_mean])
-    r2_lo, r2_hi = [float(q) for q in np.quantile(r2_draws, [alpha / 2.0, 1.0 - alpha / 2.0])]
+    if len(per_model_posts) == 1:
+        r2_lo = float(per_model_posts[0]["post"]["r_squared_ci_lower"])
+        r2_hi = float(per_model_posts[0]["post"]["r_squared_ci_upper"])
+    elif len(r2_emp_arrays) == len(per_model_posts):
+        r2_lo, r2_hi = weighted_empirical_quantiles(
+            r2_emp_arrays, r2_emp_weights, [alpha / 2.0, 1.0 - alpha / 2.0]
+        )
+    else:
+        model_counts = rng.multinomial(n_mix, weights)
+        r2_chunks = [
+            np.clip(rng.normal(r2_components[idx][1], r2_components[idx][2], size=int(cnt)), 0.0, 1.0)
+            for idx, cnt in enumerate(model_counts)
+            if int(cnt) > 0
+        ]
+        r2_draws = np.concatenate(r2_chunks) if r2_chunks else np.array([r2_mean])
+        r2_lo, r2_hi = [float(q) for q in np.quantile(r2_draws, [alpha / 2.0, 1.0 - alpha / 2.0])]
     r2_sd = math.sqrt(max(r2_second - r2_mean * r2_mean, 0.0))
 
     return PosteriorFitResult(
@@ -1491,6 +1473,7 @@ def sample_model_averaged_posterior(
         n_samples=iterations,
         r2_components=r2_components,
         sig2_mean=max(sig2_mix, 1e-12),
+        omitted_mass=float(omitted_mass),
     )
 
 
@@ -2458,10 +2441,7 @@ def anova_repeated_measures_bayesian(
             if use_matched
             else "Effects are computed across all models."
         )
-        bf_incl_lbl = {
-            "BF01": "BFₑₓcₗ",
-            "LogBF10": "log(BFᵢₙcₗ)",
-        }.get(opts.bayesFactorType, "BFᵢₙcₗ")
+        bf_incl_lbl = jbayes.bf_incl_header(opts.bayesFactorType)
         report.table(
             "analysis_of_effects",
             "Analysis of Effects",
@@ -2539,6 +2519,16 @@ def anova_repeated_measures_bayesian(
                     "ci_hi": s.ci_upper,
                 }
             )
+        rm_bma_fn = (
+            [
+                jasp.Footnote(
+                    id="fn_rm_bma_omitted",
+                    text=f"Models accounting for {bma_post.omitted_mass * 100:.2f}% of posterior probability were omitted due to the model limit.",
+                )
+            ]
+            if bma_post.omitted_mass > 1e-3
+            else []
+        )
         report.table(
             "model_averaged_posterior_summary",
             "Model Averaged Posterior Summary",
@@ -2551,10 +2541,21 @@ def anova_repeated_measures_bayesian(
                 jasp.TableColumn(key="ci_hi", label="Upper", overtitle=ci_over, type="number"),
             ],
             rows=est_rows,
+            footnotes=rm_bma_fn,
         )
 
     if opts.criTable and bma_post is not None:
         ci_over = f"{ci_pct}% Credible Interval"
+        rm_r2_fn = (
+            [
+                jasp.Footnote(
+                    id="fn_rm_r2_omitted",
+                    text=f"Models accounting for {bma_post.omitted_mass * 100:.2f}% of posterior probability were omitted due to the model limit.",
+                )
+            ]
+            if bma_post.omitted_mass > 1e-3
+            else []
+        )
         report.table(
             "model_averaged_r2",
             "Model Averaged R²",
@@ -2570,6 +2571,7 @@ def anova_repeated_measures_bayesian(
                     "ci_hi": bma_post.r_squared_ci_upper,
                 }
             ],
+            footnotes=rm_r2_fn,
         )
 
     if opts.modelAveragedPosteriorPlot and bma_post is not None:
@@ -2835,66 +2837,14 @@ def anova_repeated_measures_bayesian(
                     factor_name,
                     opts.postHocNullControl,
                 )
-                ph_rows: list[dict[str, Any]] = []
-                for r in ph_rows_raw:
-                    log_bf_d = (
-                        -float(r.log_bf10_uncorrected)
-                        if opts.bayesFactorType == "BF01"
-                        else float(r.log_bf10_uncorrected)
-                    )
-                    prior_odds_d = (
-                        (1.0 / float(r.prior_odds))
-                        if (opts.bayesFactorType == "BF01" and float(r.prior_odds) > 0.0)
-                        else float(r.prior_odds)
-                    )
-                    post_odds_d = (
-                        _safe_exp(math.log(prior_odds_d) + log_bf_d)
-                        if prior_odds_d > 0.0
-                        else float("nan")
-                    )
-                    ph_rows.append(
-                        {
-                            "level_1": r.level_1,
-                            "level_2": r.level_2,
-                            "prior_odds": prior_odds_d,
-                            "post_odds": post_odds_d,
-                            "bf_u": jg.bf_display_value(
-                                r.bf10_uncorrected,
-                                opts.bayesFactorType,
-                                log_bf10=r.log_bf10_uncorrected,
-                            ),
-                            "error_pct": r.rel_error * 100.0,
-                        }
-                    )
-                ph_fn = (
-                    [
-                        jasp.Footnote(
-                            id=f"fn_ph_{factor_name}",
-                            text=(
-                                "The posterior odds have been corrected for multiple testing by fixing "
-                                "to 0.5 the prior probability that the null hypothesis holds across all "
-                                "comparisons (Westfall, Johnson, & Utts, 1997). Individual comparisons "
-                                "are based on the default t-test with a Cauchy (0, r = 1/√2) prior. "
-                                "The 'U' in the Bayes factor denotes that it is uncorrected."
-                            ),
-                        )
-                    ]
-                    if opts.postHocNullControl
-                    else []
-                )
-                report.table(
+                jbayes.emit_westfall_post_hoc_table(
+                    report,
                     f"post_hoc/{factor_name}",
                     f"Post Hoc Comparisons — {jg.decode_label(factor_name)}",
-                    columns=[
-                        jasp.TableColumn(key="level_1", label="", type="string", combineAbove=True),
-                        jasp.TableColumn(key="level_2", label="", type="string"),
-                        jasp.TableColumn(key="prior_odds", label="Prior Odds", type="number"),
-                        jasp.TableColumn(key="post_odds", label="Posterior Odds", type="number"),
-                        jasp.TableColumn(key="bf_u", label=ph_bf_label, type="number"),
-                        jasp.TableColumn(key="error_pct", label="error %", type="number"),
-                    ],
-                    rows=ph_rows,
-                    footnotes=ph_fn,
+                    ph_rows_raw,
+                    bf_type=opts.bayesFactorType,
+                    null_control=opts.postHocNullControl,
+                    footnote_id=f"fn_ph_{factor_name}",
                 )
     # ── 6. Descriptives Table ───────────────────────────────────────────────
     if opts.descriptives and cell_summary_df is not None:
