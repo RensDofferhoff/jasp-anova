@@ -12,16 +12,16 @@
 
 ## 1. Statistical Model & Analysis Scope
 
-Both `AnovaBayesian` and `AncovaBayesian` evaluate candidate models under the Rouder, Morey, Speckman, & Province (2012) multi-$g$ hierarchical normal linear model (Chapter 03, Eq. `(1.1)`–`(1.2)`, `@method:lm-log-target`):
-$$
+Both `AnovaBayesian` and `AncovaBayesian` evaluate candidate models under the Rouder, Morey, Speckman, & Province (2012) multi-g hierarchical normal linear model (Chapter 03, Eq. `(1.1)`–`(1.2)`, `@method:lm-log-target`):
+```math
 y = \mu\mathbf{1}_N + X\beta + \varepsilon, \qquad
 \varepsilon \sim \mathcal{N}(0, \sigma^2 I_N), \qquad
 p(\mu, \sigma^2) \propto \frac{1}{\sigma^2}, \qquad
 \beta_j \mid g_j, \sigma^2 \stackrel{\text{ind}}{\sim} \mathcal{N}(0, g_j \sigma^2 I_{p_j}), \qquad
 g_j \stackrel{\text{ind}}{\sim} \mathrm{Inv\text{-}}\chi^2(1, r_j^2).
-$$
+```
 
-- **Design parameterization & marginal likelihood:** Fixed factors use deterministic normalized Helmert sum-to-zero contrasts $Q_a$ (`Eq. (0.1)`, `@method:design-orthonormal-contrasts`, `@method:design-term-block`); random factors use unreduced $I_a$ indicators; responses are normalized to unit-norm centered residuals (`Eq. (0.3)`, `@method:design-streaming-table`) for exact shift/scale invariance. Each candidate model dispatches individually to `jaspbayes_rs.lm_bf` (`@method:lm-bf`, `@method:lm-integrate-submodel`), selecting 1D eigendecomposition quadrature (`Eq. (1.2)`, `(2.1)`, `@method:lm-eval-eigen-1d`), dense positive-sum Cholesky (`Eq. (1.2)`, `@method:lm-eval-dense`), or cancellation-free single-grouping-factor block Schur (`Eq. (1.3)`, `@method:lm-eval-schur`, `@method:lm-schur-psd-delta`), with $m \ge 2$ blocks integrated via Laplace (`Eq. (2.2)`, `@method:lm-laplace-mode`) or 8-replicate Cranley–Patterson shifted-Halton Student-$t_5$ RQMC (`Eq. (2.3)`).
+- **Design parameterization & marginal likelihood:** Fixed factors use deterministic normalized Helmert sum-to-zero contrasts $Q_a$ (`Eq. (0.1)`, `@method:design-orthonormal-contrasts`, `@method:design-term-block`); random factors use unreduced $I_a$ indicators; responses are normalized to unit-norm centered residuals (`Eq. (0.3)`, `@method:design-streaming-table`) for exact shift/scale invariance. Each candidate model dispatches individually to `jaspbayes_rs.lm_bf` (`@method:lm-bf`, `@method:lm-integrate-submodel`), selecting 1D eigendecomposition quadrature (`Eq. (1.2)`, `(2.1)`, `@method:lm-eval-eigen-1d`), dense positive-sum Cholesky (`Eq. (1.2)`, `@method:lm-eval-dense`), or cancellation-free single-grouping-factor block Schur (`Eq. (1.3)`, `@method:lm-eval-schur`, `@method:lm-schur-psd-delta`), with $m \ge 2$ blocks integrated via Laplace (`Eq. (2.2)`, `@method:lm-laplace-mode`) or 8-replicate Cranley–Patterson shifted-Halton Student $t_5$ RQMC (`Eq. (2.3)`).
 - **`AnovaBayesian`:** Categorical `fixedFactors` and `randomFactors` only. `cauchyPriorScaleCovariates` is hidden in QML and ignored in Python (internally fixed to `0.354`).
 - **`AncovaBayesian`:** Extends `AnovaBayesian` with continuous `covariates` (sample-mean centered; covariate-only designs with no factors are permitted). Matching `BayesFactor::nWayAOV`, **all** continuous terms in a submodel (covariate main effects and `factor:covariate` interactions) merge into a **single Zellner-whitened block** sharing $g_c$ and scale $r_c$ (`Eq. (0.2)`, `@method:design-slice-submodel`, `@method:design-cont-whitening`, default `cauchyPriorScaleCovariates = 0.354`). Under `priorSpecificationMode = "perTerm"`, covariate-containing rows in `customPriorSpecification` are skipped and retain `cauchyPriorScaleCovariates`.
 - **Candidate model space:** `_enumerate_models` enumerates valid subsets of non-nuisance terms (mirroring `Eq. (3.1)` / `@method:design-enumerate-models`), forcing all `isNuisance` terms into every candidate model including the null model at index `0`.
@@ -43,8 +43,8 @@ $$
 | `posteriorEstimates`, `criTable`, `credibleInterval` | `False`, `False`, `0.95` | Triggers BMA posterior sampling (`select_bma_models` + `_posterior_sample_step`) for parameter summary and Gelman $R^2$ tables; `credibleInterval` controls BMA, SMI, Q-Q, and Descriptives CrIs. |
 | `modelAveragedPosteriorPlot`, `groupPosterior`, `qqPlot`, `rsqPlot` | `False`, `"grouped"`, `False`, `False` | BMA marginal posterior density plots (`"grouped"` per factor vs. `"individual"` per level), posterior predictive residual Q-Q plot, and posterior $R^2$ density plot. |
 | `singleModelEstimates`, `singleModelCriTable`, `singleModelPosteriorPlot`, `singleModelGroupPosterior`, `singleModelQqPlot`, `singleModelRsqPlot` | `False`, `False`, `False`, `"grouped"`, `False`, `False` | Single Model Inference tables and plots evaluated on `[*nuisance_safe, *singleModelTerms]` whenever `singleModelTerms` is non-empty. |
-| `postHocTerms`, `postHocNullControl` | `[]`, `True` | Pairwise two-sided JZS independent $t$-tests ($r = \sqrt{2}/2$, `paired = False`) per selected **fixed** factor (`@method:lm-post-hoc`, `Eq. (3.3)`); Westfall (1997) odds correction when `True`. |
-| `priorSpecificationMode`, `customPriorSpecification` | `"acrossParameters"`, `[]` | `"acrossParameters"` uses shared $r$-scales; `"perTerm"` resets shared fixed/random scales to `0.5`/`1.0` and applies `scaleFixedEffects` per non-covariate term (`inclusionProbability` used by `modelPrior = "custom"`). |
+| `postHocTerms`, `postHocNullControl` | `[]`, `True` | Pairwise two-sided JZS independent $t$ tests ($r = \sqrt{2}/2$, `paired = False`) per selected **fixed** factor (`@method:lm-post-hoc`, `Eq. (3.3)`); Westfall (1997) odds correction when `True`. |
+| `priorSpecificationMode`, `customPriorSpecification` | `"acrossParameters"`, `[]` | `"acrossParameters"` uses shared $r$ scales; `"perTerm"` resets shared fixed/random scales to `0.5`/`1.0` and applies `scaleFixedEffects` per non-covariate term (`inclusionProbability` used by `modelPrior = "custom"`). |
 | `cauchyPriorScaleFixedEffects`, `cauchyPriorScaleRandomEffects`, `cauchyPriorScaleCovariates` | `0.5`, `1.0`, `0.354` | Block Cauchy scales $r_j$ (`Eq. (1.1)`); ANCOVA covariate default is the literal JASP QML float `0.354` (not $\sqrt{2}/4 \approx 0.353553$). |
 | `modelPrior`, `betaBinomialParameter{A,B}`, `wilsonParameterLambda`, `castilloParameterU`, `bernoulliParameter` | `"uniform"`, `1.0`, `1.0`, `1.0`, `1.0`, `0.5` | Candidate model prior weights via `jasp_bayes.compute_model_prior_weights` (`uniform`, `betaBinomial`, `Wilson`, `Castillo`, `Bernoulli`, `custom`; `WORKFLOWS.md` Section 4). |
 | `integrationMethod`, `samplingMethodNumericAccuracy`, `samplesNumericAccuracy` | `"automatic"`, `"auto"`, `10000` | `"automatic"` $\to$ 1D quad / 8-rep RQMC (`10000` draws when `"auto"`, else `samplesNumericAccuracy >= 100`); `"laplace"` $\to$ Eq. `(2.2)` (`rel_error = NaN`, passes `10000` to CAS key). |
@@ -76,25 +76,25 @@ $$
 6. **`single_model_r2` (*Single Model R²*):** Same columns as Table 4 for the specified single model.
 7. **`post_hoc/<slug>` (*Post Hoc Comparisons — `<factor>`*):** Emitted per selected fixed factor via `jasp_bayes.emit_westfall_post_hoc_table` with columns `["", "", Prior Odds, Posterior Odds, BF_U symbol, error %]` (`Eq. (3.3)`, inverting odds and BF cleanly under `BF01`). Attaches `fn_ph_<slug>` (`WESTFALL_POST_HOC_FOOTNOTE`) and appends `, U` to the BF header when `postHocNullControl = True`.
 8. **`descriptives` (*Descriptives - `<dependent>`*):** Emitted when `descriptives = True` and `fixedFactors` is non-empty via `compute_grouped_descriptives`: `[<fixedFactors...>, N, Mean, SD, SE, Coefficient of variation, Lower, Upper]` with Jeffreys-prior equal-tailed credible interval at `credibleInterval`:
-$$
+```math
 \bar{y}_c \pm t_{1 - \alpha/2,\, n_c - 1}\,\frac{s_c}{\sqrt{n_c}}
 \qquad (\text{blank when } n_c \le 1).
-$$
+```
 
 ### Conditional BMA Mixing, Weighted KDE & Posterior Predictive Q-Q Residuals
 - **Conditional-on-inclusion BMA (`_mix_model_posteriors`):** Selects active models via `jasp_bayes.select_bma_models` (`target_mass = 0.999`, `min_prob = 1e-5`, `max_models = 512`, retaining the top model for every term with inclusion mass $\ge 10^{-4}$). For each parameter $\theta$ present in active subset $\mathcal{A}_\theta$, conditional weights $\tilde{w}_m = w_m / \sum_{j \in \mathcal{A}_\theta} w_j$ yield exact law-of-total-variance moments:
-$$
+```math
 \bar{\mu}_\theta = \sum_{m \in \mathcal{A}_\theta} \tilde{w}_m \mu_m, \qquad
 \mathrm{SD}_\theta = \sqrt{\sum_{m \in \mathcal{A}_\theta} \tilde{w}_m \bigl(\sigma_m^2 + \mu_m^2\bigr) - \bar{\mu}_\theta^2},
-$$
+```
   while equal-tailed median and CrI bounds use exact `weighted_empirical_quantiles` over raw posterior draws (unconditional weights $w_m$ over all retained models for Gelman $R^2$).
 - **Posterior density & $R^2$ plots (`_emit_marginal_posterior_plots`, `_build_rsq_plot`):** Evaluates `weighted_empirical_kde` (Silverman bandwidth using Kish effective sample size $n_{\mathrm{eff}} = 1 / \sum w_i^2$) on a 160-point grid (`grouped` overlaid curves + staggered mean/CrI rules, or `individual` `jg.marginal_posterior`) and a 200-point grid in $[0, 1]$ with `reflect_bounds = (0.0, 1.0)` for $R^2$ (clamping boundary densities at `0`/`1` and skipping degenerate null point mass at $R^2 = 0$ in fallback mode).
 - **Posterior predictive Q-Q residuals (`_compute_posterior_predictive_residuals`, `qq_plot_with_cri`):** Draws $800$ samples allocated across models by $\mathrm{Multinomial}(800, w)$ (weight `[1.0]` for SMI). For each model, forms the full one-hot/centered covariate design matrix $Z$ aligned with `summaries`, takes thin SVD $Z = U S V^\top$ keeping $s_j > 10^{-10} s_0$ ($U_k \in \mathbb{R}^{N \times r}$), and samples orthogonal-projection residuals using each model's posterior mean $\bar{\mu}$ and $\bar{\sigma}^2$:
-$$
+```math
 \hat{y}^{(d)} = Z\bar{\mu} + U_k \epsilon^{(d)}, \qquad
 \epsilon^{(d)} \sim \mathcal{N}\!\bigl(0,\, \bar{\sigma}^2 I_r\bigr), \qquad
 r^{(d)} = y - \hat{y}^{(d)}.
-$$
+```
   Mean residuals and pointwise equal-tailed CrI quantiles are standardized by residual mean/SD and plotted against Blom/Filliben normal quantiles ($a = 0.375$ if $n \le 10$, else $0.5$) with an IQR reference line. Common Descriptives (`"ci"`), Bar (`"ci"`/`"se"`), and Raincloud plots render via `emit_anova_common_plots`.
 
 ---
@@ -103,11 +103,11 @@ $$
 
 | Area | `jaspAnova` R + `BayesFactor 0.9.12-4.8` | `jasp-anova` + `jaspBayesCore` |
 |---|---|---|
-| **Marginal Likelihood Integration** | Crude Monte Carlo importance sampling for $m \ge 2$ ($O(N^{-1/2})$ error) and adaptive `stats::integrate` for $m = 1$. | Deterministic multi-mode 1D quadrature (`Eq. (2.1)`) and 8-replicate Cranley–Patterson shifted-Halton Student-$t_5$ RQMC (`Eq. (2.3)`), yielding 10×–380× lower error at equal draws. |
-| **Posterior Sampler Dispatch** | Dense conjugate Gibbs sampler (`BayesFactor::posterior`) across all models. | Dispatches pure fixed/continuous models (`k_max == 0`) to the exact $O(1)$-in-$N$ collapsed Hybrid-MH sampler (`@method:lm-collapsed-posterior`, `Eq. (4.2)`); uses dense conjugate Gibbs (`@method:lm-gibbs-posterior`, `Eq. (4.1)`) when random factors are present. |
+| **Marginal Likelihood Integration** | Crude Monte Carlo importance sampling for $m \ge 2$ ($O(N^{-1/2})$ error) and adaptive `stats::integrate` for $m = 1$. | Deterministic multi-mode 1D quadrature (`Eq. (2.1)`) and 8-replicate Cranley–Patterson shifted-Halton Student $t_5$ RQMC (`Eq. (2.3)`), yielding 10×–380× lower error at equal draws. |
+| **Posterior Sampler Dispatch** | Dense conjugate Gibbs sampler (`BayesFactor::posterior`) across all models. | Dispatches pure fixed/continuous models (`k_max == 0`) to the exact $O(1)$ in $N$ collapsed Hybrid-MH sampler (`@method:lm-collapsed-posterior`, `Eq. (4.2)`); uses dense conjugate Gibbs (`@method:lm-gibbs-posterior`, `Eq. (4.1)`) when random factors are present. |
 | **Default RNG Seeding** | Unseeded R session RNG when `setSeed = FALSE`. | Deterministic `eff_seed = 42` frozen in CAS (`cache="always"`) when `setSeed = False`. |
 | **Log-Space Odds & `BFₘ` Display** | Linear-scale R arithmetic for `BFₘ` and `BF_incl`; displays `log(BFₘ)` under `LogBF10`. | Cancellation-free log-space `logsumexp` / leave-one-out `BFₘ` and `BF_incl`; `BFₘ` column always displays linear `BFₘ` (even under `bayesFactorType = "LogBF10"`). |
 | **Model Ordering & BMA Subsetting** | Sorts by posterior probability; averages across all models in `jaspAnova`. | Deterministic descending `(post_prob, log_bf10)` sort; `select_bma_models` caps BMA sampling at 99.9% cumulative mass ($\le 512$ models) with `fn_bma_omitted` / `fn_r2_omitted` disclosure above `0.1%` omitted mass. |
 | **`postHocNullControl = False`** | Suppresses post-hoc table output when null control is unchecked. | Still emits the uncorrected pairwise table (`Prior Odds = 1`, `Posterior Odds = BF`, no `, U` header suffix, no Westfall footnote). |
 | **Residual Q-Q Credible Bars** | Computes residuals from per-draw MCMC parameter vectors. | Uses 800 fast SVD orthogonal-projection draws $y - (Z\bar{\mu} + U_k\epsilon)$ from each model's posterior mean $\bar{\mu}$ and $\bar{\sigma}^2$. |
-| **Documented Implementation Caveats** | `perTerm` interaction scales match regardless of component order; `NA`/`Inf` cells formatted by R. | (1) Under `priorSpecificationMode = "perTerm"`, `rscale_effects` keys store unsorted `item.components` order (`term_key(sc)`) while `_slice_model_inputs` filters against canonically sorted safe-ID keys, so interaction overrides whose safe IDs are not lexicographically sorted silently fall back to default $r$-scales. (2) `sanitize_row` converts non-finite (`NaN`/`±Inf`) table values to blank (`None`). |
+| **Documented Implementation Caveats** | `perTerm` interaction scales match regardless of component order; `NA`/`Inf` cells formatted by R. | (1) Under `priorSpecificationMode = "perTerm"`, `rscale_effects` keys store unsorted `item.components` order (`term_key(sc)`) while `_slice_model_inputs` filters against canonically sorted safe-ID keys, so interaction overrides whose safe IDs are not lexicographically sorted silently fall back to default $r$ scales. (2) `sanitize_row` converts non-finite (`NaN`/`±Inf`) table values to blank (`None`). |
