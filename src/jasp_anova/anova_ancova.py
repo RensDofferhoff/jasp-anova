@@ -61,10 +61,10 @@ from .order_restrictions import (
 class _AnovaBaseOptions(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    dependent: str = ""
-    fixedFactors: list[str] = Field(default_factory=list)
-    randomFactors: list[str] = Field(default_factory=list)
-    wlsWeights: str = ""
+    dependent: str = jasp.Var()
+    fixedFactors: list[str] = jasp.Vars(min_levels=2)
+    randomFactors: list[str] = jasp.Vars(min_levels=2)
+    wlsWeights: str = jasp.Var()
     modelTerms: list[TermSpec] = Field(default_factory=list)
     components: list[Any] = Field(default_factory=list)
     sumOfSquares: Literal["type1", "type2", "type3"] = "type3"
@@ -279,7 +279,8 @@ class AnovaOptions(_AnovaBaseOptions):
 
 
 class AncovaOptions(_AnovaBaseOptions):
-    covariates: list[str] = Field(default_factory=list)
+    covariates: list[str] = jasp.Vars(min_numeric_levels=2)
+    wlsWeights: str = jasp.Var(min_numeric_levels=2)
     factorCovariateIndependenceCheck: bool = False
 
 
@@ -1907,8 +1908,13 @@ def _run_anova_ancova(
 
     for fv in all_facs:
         if df_clean.get_column(fv).cast(pl.String).n_unique() < 2:
-            raise ValueError(
-                f"Factor '{display_map.get(fv, fv)}' must have at least 2 observed levels."
+            opt_name = "fixedFactors" if fv in opts.fixedFactors else "randomFactors"
+            disp_fv = display_map.get(fv, fv)
+            raise jasp.OptionValidationError(
+                f"Factor '{disp_fv}' must have at least 2 observed levels.",
+                option=opt_name,
+                variable=disp_fv,
+                code="min_levels",
             )
 
     want_brown = (not is_ancova) and opts.homogeneityCorrectionBrown

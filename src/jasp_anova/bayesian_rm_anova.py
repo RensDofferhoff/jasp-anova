@@ -100,8 +100,8 @@ class BayesianRMAnovaOptions(BaseModel):
     # Design specification
     repeatedMeasuresFactors: list[RMFactorSpec] = Field(default_factory=list)
     repeatedMeasuresCells: list[str] = Field(default_factory=list)
-    betweenSubjectFactors: list[str] = Field(default_factory=list)
-    covariates: list[str] = Field(default_factory=list)
+    betweenSubjectFactors: list[str] = jasp.Vars(min_levels=2)
+    covariates: list[str] = jasp.Vars(min_numeric_levels=2)
 
     # Model terms
     modelTerms: list[ModelTermSpec] = Field(default_factory=list)
@@ -473,8 +473,11 @@ def _prepare_wide_dataframe(
     for bf in between_factors:
         n_lvls = df.get_column(bf).cast(pl.String).n_unique()
         if n_lvls < 2:
-            raise ValueError(
-                f"Between-subject factor '{bf}' must have at least 2 observed levels (found {n_lvls})."
+            raise jasp.OptionValidationError(
+                f"Between-subject factor '{bf}' must have at least 2 observed levels (found {n_lvls}).",
+                option="betweenSubjectFactors",
+                variable=bf,
+                code="min_levels",
             )
 
     # Zero-variance check across all RM cells in O(1) extra memory (min == max iff std == 0)

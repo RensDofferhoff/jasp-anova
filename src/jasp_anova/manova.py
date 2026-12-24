@@ -32,9 +32,9 @@ from ._common import (
 class ManovaOptions(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    dependent: list[str] = Field(default_factory=list)
-    fixedFactors: list[str] = Field(default_factory=list)
-    randomFactors: list[str] = Field(default_factory=list)
+    dependent: list[str] = jasp.Vars()
+    fixedFactors: list[str] = jasp.Vars(min_levels=2)
+    randomFactors: list[str] = jasp.Vars(min_levels=2)
     components: list[Any] = Field(default_factory=list)
     modelTerms: list[TermSpec] = Field(default_factory=list)
     includeIntercept: bool = True

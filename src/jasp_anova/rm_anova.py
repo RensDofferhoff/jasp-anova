@@ -62,8 +62,8 @@ class AnovaRepeatedMeasuresOptions(BaseModel):
 
     repeatedMeasuresFactors: list[RMFactorSpec] = Field(default_factory=list)
     repeatedMeasuresCells: list[str] = Field(default_factory=list)
-    betweenSubjectFactors: list[str] = Field(default_factory=list)
-    covariates: list[str] = Field(default_factory=list)
+    betweenSubjectFactors: list[str] = jasp.Vars(min_levels=2)
+    covariates: list[str] = jasp.Vars(min_numeric_levels=2)
     withinModelTerms: list[TermSpec] = Field(default_factory=list)
     betweenModelTerms: list[TermSpec] = Field(default_factory=list)
     withinComponents: list[Any] = Field(default_factory=list)

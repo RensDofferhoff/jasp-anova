@@ -271,3 +271,54 @@ def test_rm_anova_p0_2_gen_eta_excludes_covariates_and_brm_p0_1_p2_1(tmp_path: P
     mc2 = _node(res_b2.document, "model_comparison")
     null_lbl_2 = next(r["model"] for r in mc2.rows if r["model"].startswith("Null model"))
     assert null_lbl_2 == "Null model (incl. subject and random slopes)"
+
+
+def test_anova_ancova_declarative_column_constraints(tmp_path: Path) -> None:
+    """Declarative Var/Vars constraints accept filtered 2-level Enum and reject 1-level factors / constant covariates."""
+    enum5 = pl.Enum(["F1", "F2", "F3", "F4", "F5"])
+    df = pl.DataFrame(
+        {
+            "y": [10.0, 11.0, 9.5, 10.5, 14.0, 15.0, 13.5, 14.5],
+            "fac_2obs": pl.Series("fac_2obs", ["F4", "F4", "F4", "F4", "F2", "F2", "F2", "F2"], dtype=enum5),
+            "fac_1obs": pl.Series("fac_1obs", ["F2"] * 8, dtype=enum5),
+            "cov_const": [3.0] * 8,
+            "cov_ok": [1.0, 2.0, 3.0, 4.0, 1.5, 2.5, 3.5, 4.5],
+            "w_const": [1.0] * 8,
+        }
+    )
+    ds = jasp.Dataset.from_polars(df, tmp_path / "anova_constraints.arrow")
+
+    # 5-declared-level Enum with 2 observed levels passes ANOVA
+    res = jasp.run_analysis(anova, ds, {"dependent": "y", "fixedFactors": ["fac_2obs"]})
+    assert res.document.status == "complete"
+
+    # 1 observed level in fixedFactors -> OptionValidationError(option="fixedFactors", code="min_levels")
+    with pytest.raises(jasp.OptionValidationError) as exc_fac:
+        jasp.run_analysis(anova, ds, {"dependent": "y", "fixedFactors": ["fac_1obs"]})
+    assert exc_fac.value.errors[0].option == "fixedFactors"
+    assert exc_fac.value.errors[0].code == "min_levels"
+
+    # Constant covariate in ANCOVA -> OptionValidationError(option="covariates", code="min_numeric_levels")
+    with pytest.raises(jasp.OptionValidationError) as exc_cov:
+        jasp.run_analysis(
+            ancova,
+            ds,
+            {"dependent": "y", "fixedFactors": ["fac_2obs"], "covariates": ["cov_const"]},
+        )
+    assert exc_cov.value.errors[0].option == "covariates"
+    assert exc_cov.value.errors[0].code == "min_numeric_levels"
+
+    # Constant WLS weights in ANCOVA -> OptionValidationError(option="wlsWeights", code="min_numeric_levels")
+    with pytest.raises(jasp.OptionValidationError) as exc_wls:
+        jasp.run_analysis(
+            ancova,
+            ds,
+            {
+                "dependent": "y",
+                "fixedFactors": ["fac_2obs"],
+                "covariates": ["cov_ok"],
+                "wlsWeights": "w_const",
+            },
+        )
+    assert exc_wls.value.errors[0].option == "wlsWeights"
+    assert exc_wls.value.errors[0].code == "min_numeric_levels"

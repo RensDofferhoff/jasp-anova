@@ -64,9 +64,9 @@ class CustomPriorItem(BaseModel):
 class _BayesianAnovaBaseOptions(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    dependent: str = ""
-    fixedFactors: list[str] = Field(default_factory=list)
-    randomFactors: list[str] = Field(default_factory=list)
+    dependent: str = jasp.Var()
+    fixedFactors: list[str] = jasp.Vars(min_levels=2)
+    randomFactors: list[str] = jasp.Vars(min_levels=2)
     modelTerms: list[TermSpec] = Field(default_factory=list)
     components: list[Any] = Field(default_factory=list)
     components2: list[Any] = Field(default_factory=list)
@@ -237,7 +237,7 @@ class BayesianAnovaOptions(_BayesianAnovaBaseOptions):
 
 
 class BayesianAncovaOptions(_BayesianAnovaBaseOptions):
-    covariates: list[str] = Field(default_factory=list)
+    covariates: list[str] = jasp.Vars(min_numeric_levels=2)
 
 
 # ── Model Space & Prior Helpers ──────────────────────────────────────────────
@@ -1098,8 +1098,13 @@ def _run_bayesian_anova_ancova(
 
     for fv in all_facs:
         if df_clean.get_column(fv).cast(pl.String).n_unique() < 2:
-            raise ValueError(
-                f"Factor '{display_map.get(fv, fv)}' must have at least 2 observed levels."
+            opt_name = "fixedFactors" if fv in opts.fixedFactors else "randomFactors"
+            disp_fv = display_map.get(fv, fv)
+            raise jasp.OptionValidationError(
+                f"Factor '{disp_fv}' must have at least 2 observed levels.",
+                option=opt_name,
+                variable=disp_fv,
+                code="min_levels",
             )
 
     # Map original column names to deterministic order-independent safe identifiers (`F_<hash>`, `R_<hash>`, `C_<hash>`)
