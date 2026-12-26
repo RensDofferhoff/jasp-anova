@@ -46,6 +46,7 @@ from ._common import (
     partial_eta_ci_from_f,
     partial_omega_ci_from_f,
     proj_ss_and_rank,
+    safe_std,
     sanitize_row,
     term_display_str,
     term_key_canon,
@@ -307,10 +308,13 @@ def _ssp_for_between_terms(
 ) -> tuple[np.ndarray, int, list[tuple[list[str], np.ndarray, int]], np.ndarray, int]:
     """Compute multivariate SSP matrices `(H_intercept, df_int, [(term, H_t, df_t)], SSPE, df_err)`."""
     n = Y.shape[0]
-    U, s, Vt = np.linalg.svd(X_B, full_matrices=False)
-    tol = max(X_B.shape) * np.finfo(np.float64).eps * (s[0] if s.size else 1.0)
+    col_scales = np.max(np.abs(X_B), axis=0) if X_B.size else np.ones(X_B.shape[1], dtype=np.float64)
+    col_scales = np.where(col_scales > 0.0, col_scales, 1.0)
+    X_Bs = X_B / col_scales[None, :]
+    U, s, Vt = np.linalg.svd(X_Bs, full_matrices=False)
+    tol = max(X_Bs.shape) * np.finfo(np.float64).eps * (s[0] if s.size else 1.0)
     rank = int(np.sum(s > tol)) if s.size else 0
-    if sum_of_squares == "type3" and rank < X_B.shape[1]:
+    if sum_of_squares == "type3" and rank < X_Bs.shape[1]:
         raise ValueError(
             "Your design contains empty cells. Please try a different type of sum of squares or remove an interaction effect from the model."
         )
@@ -425,45 +429,62 @@ def _rm_anova_core_impl(
         X_B = np.ones((n, 1), dtype=np.float64)
         b_col_idxs = []
 
+    # Scale Y to O(1) and column-normalize X_B so SSP/Mauchly/SE never overflow (1e200) or underflow (1e-200)
+    y_scale = float(np.max(np.abs(Y))) if Y.size else 1.0
+    if not (math.isfinite(y_scale) and y_scale > 0.0):
+        y_scale = 1.0
+    Y_s = Y / y_scale
+    with np.errstate(over="ignore"):
+        y_scale_sq = np.float64(y_scale) ** 2
+
     H_int, df_int, b_ssps, SSPE, df_err_b = _ssp_for_between_terms(
-        X_B, b_col_idxs, between_terms, Y, sum_of_squares
+        X_B, b_col_idxs, between_terms, Y_s, sum_of_squares
     )
     q_between, strata = _orthonormal_within_basis(rm_factors, within_terms)
 
-    # Pre-fit B, cov_B = (X_B^T X_B)^+, Sigma = SSPE / df_err_b for emmeans / residuals
-    U_b, s_b, Vt_b = np.linalg.svd(X_B, full_matrices=False)
-    tol_b = max(X_B.shape) * np.finfo(np.float64).eps * (s_b[0] if s_b.size else 1.0)
+    # Pre-fit B, cov_B = (X_B^T X_B)^+, Sigma_s = SSPE / df_err_b for emmeans / residuals
+    col_scales_b = np.max(np.abs(X_B), axis=0) if X_B.size else np.ones(X_B.shape[1], dtype=np.float64)
+    col_scales_b = np.where(col_scales_b > 0.0, col_scales_b, 1.0)
+    X_Bs = X_B / col_scales_b[None, :]
+    U_b, s_b, Vt_b = np.linalg.svd(X_Bs, full_matrices=False)
+    tol_b = max(X_Bs.shape) * np.finfo(np.float64).eps * (s_b[0] if s_b.size else 1.0)
     rk_b = int(np.sum(s_b > tol_b))
-    B_hat = Vt_b[:rk_b].T @ ((U_b[:, :rk_b].T @ Y) / s_b[:rk_b, None])
-    G_b = (Vt_b[:rk_b].T / (s_b[:rk_b] ** 2)) @ Vt_b[:rk_b]
-    Sigma = SSPE / float(df_err_b)
+    B_hat_s = Vt_b[:rk_b].T @ ((U_b[:, :rk_b].T @ Y_s) / s_b[:rk_b, None])
+    B_hat = (B_hat_s * y_scale) / col_scales_b[:, None]
+    G_b_s = (Vt_b[:rk_b].T / (s_b[:rk_b] ** 2)) @ Vt_b[:rk_b]
+    G_b = (G_b_s / col_scales_b[:, None]) / col_scales_b[None, :]
+    Sigma_s = SSPE / float(df_err_b)
+    with np.errstate(over="ignore"):
+        Sigma = Sigma_s * y_scale_sq
     n_m = float(df_err_b)
-    E_mat = Y - X_B @ B_hat
+    E_mat_s = Y_s - X_Bs @ B_hat_s
+    E_mat = E_mat_s * y_scale
     h_B = np.sum(U_b[:, :rk_b] ** 2, axis=1)
     jack_B: np.ndarray | None = None
     if rk_b > 0 and n_m > 1:
         good_h = (1.0 - h_B) > 1e-10
         denom_h = np.where(good_h, 1.0 - h_B, 1.0)
-        # (X_B^T X_B)^+ X_B^T = V_b S_b^-1 U_b^T -> (p_b x n)
+        # (X_Bs^T X_Bs)^+ X_Bs^T = V_b S_b^-1 U_b^T -> (p_b x n)
         pinv_T = (Vt_b[:rk_b].T / s_b[:rk_b]) @ U_b[:, :rk_b].T
-        # jack_B[i] = B_hat - outer(pinv_T[:, i], E_mat[i] / (1 - h_i))
-        scaled_E = E_mat / denom_h[:, None]
-        jack_B = np.where(
+        scaled_E_s = E_mat_s / denom_h[:, None]
+        jack_B_s = np.where(
             good_h[:, None, None],
-            B_hat[None, :, :] - pinv_T.T[:, :, None] * scaled_E[:, None, :],
+            B_hat_s[None, :, :] - pinv_T.T[:, :, None] * scaled_E_s[:, None, :],
             np.nan,
         )
+        jack_B = (jack_B_s * y_scale) / col_scales_b[None, :, None]
+    e_sd = safe_std(E_mat_s.ravel(), ddof=1)
     resid_std = (
-        (E_mat - float(np.mean(E_mat))) / float(np.std(E_mat, ddof=1))
-        if float(np.std(E_mat, ddof=1)) > 0.0
-        else E_mat
+        (E_mat_s - float(np.mean(E_mat_s))) / e_sd
+        if (math.isfinite(e_sd) and e_sd > 0.0)
+        else E_mat_s
     ).ravel(order="F")
 
-    # Compute raw SS, df, F, sphericity per within stratum
+    # Compute raw SS, df, F, sphericity per within stratum (all in scaled O(1) units)
     within_strata_raw: list[dict[str, Any]] = []
     sph_rows: list[dict[str, Any]] = []
-    total_all_ss = 0.0
-    total_err_ss = 0.0
+    total_all_ss_s = 0.0
+    total_err_ss_s = 0.0
 
     for w_term, Q_S in strata:
         C_err = Q_S.T @ SSPE @ Q_S
@@ -471,18 +492,23 @@ def _rm_anova_core_impl(
         err_ss_s = max(float(np.trace(C_err)), 0.0)
         err_df_s = float(df_err_b * p_s)
         ms_err_s = err_ss_s / err_df_s if err_df_s > 0.0 else float("nan")
-        total_all_ss += err_ss_s
-        total_err_ss += err_ss_s
+        total_all_ss_s += err_ss_s
+        total_err_ss_s += err_ss_s
 
         # Sphericity (Mauchly + 2nd-order Box chi-square correction matching stats:::mauchly.test.SSD + GG + HF + LB)
+        # Normalize C_err by (tr_c / p_s) first so det and trace(C^2) never overflow or underflow.
         gg_eps = 1.0
         hf_eps = 1.0
         if p_s >= 2:
             tr_c = float(np.trace(C_err))
-            tr_c2 = float(np.trace(C_err @ C_err))
-            det_c = max(float(np.linalg.det(C_err)), 0.0)
-            W = det_c / ((tr_c / float(p_s)) ** p_s) if tr_c > 0.0 else float("nan")
-            gg_eps = min((tr_c * tr_c) / (float(p_s) * tr_c2), 1.0) if tr_c2 > 0.0 else 1.0
+            if tr_c > 0.0 and math.isfinite(tr_c):
+                C_norm = C_err / (tr_c / float(p_s))
+                W = max(float(np.linalg.det(C_norm)), 0.0)
+                tr_cn2 = float(np.trace(C_norm @ C_norm))
+                gg_eps = min(float(p_s) / tr_cn2, 1.0) if tr_cn2 > 0.0 else 1.0
+            else:
+                W = float("nan")
+                gg_eps = 1.0
             hf_denom = float(p_s) * (float(df_err_b) - float(p_s) * gg_eps)
             if hf_denom > 0.0:
                 hf_raw = ((float(df_err_b) + 1.0) * float(p_s) * gg_eps - 2.0) / hf_denom
@@ -524,65 +550,80 @@ def _rm_anova_core_impl(
             )
 
         terms_in_s: list[dict[str, Any]] = []
-        ss_pure = max(float(np.trace(Q_S.T @ H_int @ Q_S)), 0.0)
+        ss_pure_s = max(float(np.trace(Q_S.T @ H_int @ Q_S)), 0.0)
         df_pure = float(p_s)
-        ms_pure = ss_pure / df_pure
-        f_pure = ms_pure / ms_err_s if ms_err_s > 0.0 else float("nan")
-        total_all_ss += ss_pure
+        ms_pure_s = ss_pure_s / df_pure
+        f_pure = ms_pure_s / ms_err_s if ms_err_s > 0.0 else float("nan")
+        total_all_ss_s += ss_pure_s
+        with np.errstate(over="ignore"):
+            ss_pure = float(np.float64(ss_pure_s) * y_scale_sq)
         terms_in_s.append(
             {
                 "term": w_term,
                 "sum_sq": ss_pure,
+                "sum_sq_s": ss_pure_s,
                 "df": df_pure,
                 "f_val": f_pure,
             }
         )
         for b_term, H_b, df_b in b_ssps:
-            ss_wb = max(float(np.trace(Q_S.T @ H_b @ Q_S)), 0.0)
+            ss_wb_s = max(float(np.trace(Q_S.T @ H_b @ Q_S)), 0.0)
             df_wb = float(p_s * df_b)
-            ms_wb = ss_wb / df_wb if df_wb > 0.0 else float("nan")
-            f_wb = ms_wb / ms_err_s if ms_err_s > 0.0 else float("nan")
-            total_all_ss += ss_wb
+            ms_wb_s = ss_wb_s / df_wb if df_wb > 0.0 else float("nan")
+            f_wb = ms_wb_s / ms_err_s if ms_err_s > 0.0 else float("nan")
+            total_all_ss_s += ss_wb_s
+            with np.errstate(over="ignore"):
+                ss_wb = float(np.float64(ss_wb_s) * y_scale_sq)
             terms_in_s.append(
                 {
                     "term": [*w_term, *b_term],
                     "sum_sq": ss_wb,
+                    "sum_sq_s": ss_wb_s,
                     "df": df_wb,
                     "f_val": f_wb,
                 }
             )
 
+        with np.errstate(over="ignore"):
+            err_ss = float(np.float64(err_ss_s) * y_scale_sq)
+            ms_err = float(np.float64(ms_err_s) * y_scale_sq)
         within_strata_raw.append(
             {
                 "w_term": w_term,
                 "q_mat": Q_S,
                 "terms": terms_in_s,
-                "err_ss": err_ss_s,
+                "err_ss": err_ss,
+                "err_ss_s": err_ss_s,
                 "err_df": err_df_s,
-                "ms_err": ms_err_s,
+                "ms_err": ms_err,
+                "ms_err_s": ms_err_s,
                 "gg_eps": gg_eps,
                 "hf_eps": hf_eps,
             }
         )
 
     # Between-subjects stratum (projected onto q_between = 1/sqrt(m) * 1)
-    between_err_ss = max(float((q_between.T @ SSPE @ q_between)[0, 0]), 0.0)
+    between_err_ss_s = max(float((q_between.T @ SSPE @ q_between)[0, 0]), 0.0)
     between_err_df = float(df_err_b)
-    ms_err_b = between_err_ss / between_err_df if between_err_df > 0.0 else float("nan")
-    total_all_ss += between_err_ss
-    total_err_ss += between_err_ss
+    ms_err_b_s = between_err_ss_s / between_err_df if between_err_df > 0.0 else float("nan")
+    total_all_ss_s += between_err_ss_s
+    total_err_ss_s += between_err_ss_s
 
     between_raw: list[dict[str, Any]] = []
     for b_term, H_b, df_b in b_ssps:
-        ss_b = max(float((q_between.T @ H_b @ q_between)[0, 0]), 0.0)
-        ms_b = ss_b / float(df_b)
-        f_b = ms_b / ms_err_b if ms_err_b > 0.0 else float("nan")
+        ss_b_s = max(float((q_between.T @ H_b @ q_between)[0, 0]), 0.0)
+        ms_b_s = ss_b_s / float(df_b)
+        f_b = ms_b_s / ms_err_b_s if ms_err_b_s > 0.0 else float("nan")
         p_b = float(stats.f.sf(f_b, df_b, between_err_df)) if math.isfinite(f_b) else float("nan")
-        total_all_ss += ss_b
+        total_all_ss_s += ss_b_s
+        with np.errstate(over="ignore"):
+            ss_b = float(np.float64(ss_b_s) * y_scale_sq)
+            ms_b = float(np.float64(ms_b_s) * y_scale_sq)
         between_raw.append(
             {
                 "term": b_term,
                 "sum_sq": ss_b,
+                "sum_sq_s": ss_b_s,
                 "df": float(df_b),
                 "mean_sq": ms_b,
                 "f_val": f_b,
@@ -590,19 +631,33 @@ def _rm_anova_core_impl(
             }
         )
 
+    with np.errstate(over="ignore"):
+        between_err_ss = float(np.float64(between_err_ss_s) * y_scale_sq)
+        ms_err_b = float(np.float64(ms_err_b_s) * y_scale_sq)
+        total_all_ss = float(np.float64(total_all_ss_s) * y_scale_sq)
+        total_err_ss = float(np.float64(total_err_ss_s) * y_scale_sq)
+
     return {
         "within_strata": within_strata_raw,
         "between_terms": between_raw,
         "between_err_ss": between_err_ss,
+        "between_err_ss_s": between_err_ss_s,
         "between_err_df": between_err_df,
         "ms_err_b": ms_err_b,
+        "ms_err_b_s": ms_err_b_s,
         "total_all_ss": total_all_ss,
+        "total_all_ss_s": total_all_ss_s,
         "total_err_ss": total_err_ss,
+        "total_err_ss_s": total_err_ss_s,
+        "y_scale": y_scale,
+        "col_scales_b": col_scales_b,
         "sph_rows": sph_rows,
         "resid_std": resid_std,
         "B_hat": B_hat,
         "G_b": G_b,
+        "G_b_s": G_b_s,
         "Sigma": Sigma,
+        "Sigma_s": Sigma_s,
         "q_between": q_between,
         "jack_B": jack_B,
         "df_err_b": float(df_err_b),
@@ -667,7 +722,9 @@ def _rm_levene_step(
     for c in rm_cells:
         yc = np.asarray(wide_df.get_column(c).cast(pl.Float64).to_numpy(), dtype=np.float64)
         res_c = yc - Q_lv @ (Q_lv.T @ yc)
-        abs_r = np.abs(res_c)
+        abs_raw = np.abs(res_c)
+        r_sc = float(np.max(abs_raw)) if abs_raw.size else 0.0
+        abs_r = abs_raw / r_sc if (math.isfinite(r_sc) and r_sc > 0.0) else abs_raw
         lv_df = pl.DataFrame({"__y": abs_r, "__cell": cell_keys})
         agg = lv_df.group_by("__cell", maintain_order=False).agg(
             n=pl.len(), mean=pl.col("__y").mean(), ss=((pl.col("__y") - pl.col("__y").mean()) ** 2).sum()
@@ -780,6 +837,8 @@ def _rm_contrast_est_se_df(
     q_between: np.ndarray,
     ms_err_b: float,
     within_strata: list[dict[str, Any]],
+    y_scale: float = 1.0,
+    col_scales_b: np.ndarray | None = None,
 ) -> tuple[float, float, float]:
     """Evaluate linear contrast `sum_k weights[k] * ell_B[k]^T B_hat w_W[k]`, SE, and Satterthwaite df."""
     est = 0.0
@@ -790,12 +849,14 @@ def _rm_contrast_est_se_df(
         est += float(weights[idx]) * float(ell_B_list[idx] @ B_hat @ w_W_list[idx])
 
     C_B = np.column_stack([float(weights[i]) * ell_B_list[i] for i in nz])  # (p_B x r)
+    if col_scales_b is not None:
+        C_B = C_B / col_scales_b[:, None]
     C_W = np.column_stack([w_W_list[i] for i in nz])  # (m x r)
     M_B = C_B.T @ G_b @ C_B  # (r x r)
 
     if not pool_followup:
-        var = max(float(np.sum(M_B * (C_W.T @ Sigma @ C_W))), 0.0)
-        return est, math.sqrt(var), df_err_b
+        var_s = max(float(np.sum(M_B * (C_W.T @ Sigma @ C_W))), 0.0)
+        return est, math.sqrt(var_s) * y_scale, df_err_b
 
     # Exact univariate mixed-model stratum covariance decomposition + Satterthwaite df
     strata_comps: list[tuple[float, float]] = []
@@ -807,19 +868,19 @@ def _rm_contrast_est_se_df(
     # 2. Within strata: Q_S (m x p_S)
     for st in within_strata:
         Q_S = st["q_mat"]
-        ms_s = float(st["ms_err"])
+        ms_s = float(st.get("ms_err_s", st["ms_err"]))
         df_s = float(st["err_df"])
         cw_s = Q_S.T @ C_W  # (p_s x r)
         v_s = max(ms_s * float(np.sum(M_B * (cw_s.T @ cw_s))), 0.0)
         if v_s > 0.0 and df_s > 0.0:
             strata_comps.append((v_s, df_s))
 
-    var = sum(v for v, _ in strata_comps)
-    if var <= 0.0 or not strata_comps:
+    var_s = sum(v for v, _ in strata_comps)
+    if var_s <= 0.0 or not strata_comps:
         return est, 0.0, df_err_b
     denom = sum((v * v) / d for v, d in strata_comps)
-    df_satt = (var * var) / denom if denom > 0.0 else df_err_b
-    return est, math.sqrt(var), df_satt
+    df_satt = (var_s * var_s) / denom if denom > 0.0 else df_err_b
+    return est, math.sqrt(var_s) * y_scale, df_satt
 
 
 def _rm_single_cell_df(
@@ -911,11 +972,13 @@ def _rm_mm_term_step(
 ) -> dict[str, Any] | None:
     """Compute marginal means for one term (independent of CI adjustment and sibling terms)."""
     B_hat = core["B_hat"]
-    G_b = core["G_b"]
-    Sigma = core["Sigma"]
+    G_b = core.get("G_b_s", core["G_b"])
+    Sigma = core.get("Sigma_s", core["Sigma"])
+    y_scale = float(core.get("y_scale", 1.0))
+    col_scales_b = core.get("col_scales_b")
     df_err_b = core["df_err_b"]
     q_between = core["q_between"]
-    ms_err_b = float(core["ms_err_b"])
+    ms_err_b = float(core.get("ms_err_b_s", core["ms_err_b"]))
     within_strata = core["within_strata"]
     jack_B = core["jack_B"]
     factor_levels_b = core["factor_levels"]
@@ -956,9 +1019,12 @@ def _rm_mm_term_step(
             q_between=q_between,
             ms_err_b=ms_err_b,
             within_strata=within_strata,
+            y_scale=y_scale,
+            col_scales_b=col_scales_b,
         )
 
-    t_raw = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_raw = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
     p_raw_arr = np.where(
         np.isfinite(t_raw) & (dfs_raw > 0.0),
         2.0 * stats.t.sf(np.abs(t_raw), df=dfs_raw),
@@ -1064,17 +1130,19 @@ def _rm_posthoc_base_step(
 ) -> dict[str, Any] | None:
     """Compute pairwise RM post-hoc statistics for one term (independent of CI level / conditional flag)."""
     B_hat = core["B_hat"]
-    G_b = core["G_b"]
-    Sigma = core["Sigma"]
+    G_b = core.get("G_b_s", core["G_b"])
+    Sigma = core.get("Sigma_s", core["Sigma"])
+    y_scale = float(core.get("y_scale", 1.0))
+    col_scales_b = core.get("col_scales_b")
     df_err_b = core["df_err_b"]
     q_between = core["q_between"]
-    ms_err_b = float(core["ms_err_b"])
+    ms_err_b = float(core.get("ms_err_b_s", core["ms_err_b"]))
     within_strata = core["within_strata"]
     factor_levels_b = core["factor_levels"]
     cov_means = core["cov_means"]
     rm_names = [f.name for f in rm_factors]
     all_valid_vars = set(rm_names) | set(between_factors)
-    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0))
+    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0)) * y_scale
 
     vs = [v for v in vars_raw if v in all_valid_vars]
     if not vs:
@@ -1135,6 +1203,8 @@ def _rm_posthoc_base_step(
             q_between=q_between,
             ms_err_b=ms_err_b,
             within_strata=within_strata,
+            y_scale=y_scale,
+            col_scales_b=col_scales_b,
         )
         ests[p_idx], ses[p_idx], dfs[p_idx] = est_p, se_p, df_p
         dv, _, _, _ = eff_size_cohen_d_and_ci(
@@ -1150,7 +1220,8 @@ def _rm_posthoc_base_step(
         )
         cds[p_idx] = dv
 
-    ts = np.where(ses > 0.0, ests / ses, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ts = np.where(ses > 0.0, ests / ses, np.nan)
     p_raw = np.where(np.isfinite(ts) & (dfs > 0.0), 2.0 * stats.t.sf(np.abs(ts), df=dfs), np.nan)
     if is_within:
         p_tukey = np.full(len(pairs), np.nan)
@@ -1255,17 +1326,19 @@ def _rm_posthoc_cond_step(
 ) -> list[dict[str, Any]]:
     """Compute conditional post-hoc blocks for one interaction term (independent of CI level)."""
     B_hat = core["B_hat"]
-    G_b = core["G_b"]
-    Sigma = core["Sigma"]
+    G_b = core.get("G_b_s", core["G_b"])
+    Sigma = core.get("Sigma_s", core["Sigma"])
+    y_scale = float(core.get("y_scale", 1.0))
+    col_scales_b = core.get("col_scales_b")
     df_err_b = core["df_err_b"]
     q_between = core["q_between"]
-    ms_err_b = float(core["ms_err_b"])
+    ms_err_b = float(core.get("ms_err_b_s", core["ms_err_b"]))
     within_strata = core["within_strata"]
     factor_levels_b = core["factor_levels"]
     cov_means = core["cov_means"]
     rm_names = [f.name for f in rm_factors]
     all_valid_vars = set(rm_names) | set(between_factors)
-    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0))
+    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0)) * y_scale
 
     vs = [v for v in vars_raw if v in all_valid_vars]
     if len(vs) < 2:
@@ -1335,6 +1408,8 @@ def _rm_posthoc_cond_step(
                     q_between=q_between,
                     ms_err_b=ms_err_b,
                     within_strata=within_strata,
+                    y_scale=y_scale,
+                    col_scales_b=col_scales_b,
                 )
                 s_est[r_i], s_se[r_i], s_df[r_i] = ep, sp, dfp
                 dv, _, _, _ = eff_size_cohen_d_and_ci(
@@ -1349,7 +1424,8 @@ def _rm_posthoc_cond_step(
                     rescale_weights=False,
                 )
                 s_cd[r_i] = dv
-            s_t = np.where(s_se > 0.0, s_est / s_se, np.nan)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                s_t = np.where(s_se > 0.0, s_est / s_se, np.nan)
             s_pr = np.where(np.isfinite(s_t) & (s_df > 0.0), 2.0 * stats.t.sf(np.abs(s_t), df=s_df), np.nan)
             if is_within:
                 s_ptuk = np.full(len(sub_pairs), np.nan)
@@ -1447,17 +1523,19 @@ def _rm_contrast_item_step(
 ) -> dict[str, Any] | None:
     """Compute one RM contrast item (independent of sibling contrasts and CI level)."""
     B_hat = core["B_hat"]
-    G_b = core["G_b"]
-    Sigma = core["Sigma"]
+    G_b = core.get("G_b_s", core["G_b"])
+    Sigma = core.get("Sigma_s", core["Sigma"])
+    y_scale = float(core.get("y_scale", 1.0))
+    col_scales_b = core.get("col_scales_b")
     df_err_b = core["df_err_b"]
     q_between = core["q_between"]
-    ms_err_b = float(core["ms_err_b"])
+    ms_err_b = float(core.get("ms_err_b_s", core["ms_err_b"]))
     within_strata = core["within_strata"]
     factor_levels_b = core["factor_levels"]
     cov_means = core["cov_means"]
     rm_names = [f.name for f in rm_factors]
     all_valid_vars = set(rm_names) | set(between_factors)
-    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0))
+    sigma_d = math.sqrt(max(float(np.mean(np.diag(Sigma))), 0.0)) * y_scale
 
     if not vs or not all(v in all_valid_vars for v in vs):
         return None
@@ -1514,6 +1592,8 @@ def _rm_contrast_item_step(
             q_between=q_between,
             ms_err_b=ms_err_b,
             within_strata=within_strata,
+            y_scale=y_scale,
+            col_scales_b=col_scales_b,
         )
         t_val = est / se if se > 0.0 else float("nan")
         p_val = (
@@ -2030,15 +2110,17 @@ def anova_repeated_measures(
     es_ci_lvl = opts.effectSizeCiLevel
     es_pct = int(round(es_ci_lvl * 100))
     ss_roman = {"type1": "I", "type2": "II", "type3": "III"}[opts.sumOfSquares]
-    ss_total = core["total_all_ss"]
-    ss_err_all = core["total_err_ss"]
+    ss_total_s = float(core.get("total_all_ss_s", core["total_all_ss"]))
+    ss_err_all_s = float(core.get("total_err_ss_s", core["total_err_ss"]))
     ms_eb = core["ms_err_b"]
+    ms_eb_s = float(core.get("ms_err_b_s", ms_eb))
     n_subj = core["n_subjects"]
 
     # ── 1. Within Subjects Effects Table ────────────────────────────────────
     # Match Classic JASP / afex::aov_car(observed = NULL): continuous covariates are
     # nuisance terms rather than observed factors in generalized eta-squared (η²G).
     b_err_ss = float(core["between_err_ss"])
+    b_err_ss_s = float(core.get("between_err_ss_s", b_err_ss))
     b_err_df = float(core["between_err_df"])
 
     w_cols: list[jasp.TableColumn] = [jasp.TableColumn(key="cases", label="Cases", type="string")]
@@ -2073,20 +2155,23 @@ def anova_repeated_measures(
     w_rows_out: list[dict[str, Any]] = []
     for st in core["within_strata"]:
         err_ss = float(st["err_ss"])
+        err_ss_s = float(st.get("err_ss_s", err_ss))
         err_df = float(st["err_df"])
         ms_err = float(st["ms_err"])
+        ms_err_s = float(st.get("ms_err_s", ms_err))
         for t in st["terms"]:
             ss_t = float(t["sum_sq"])
+            ss_t_s = float(t.get("sum_sq_s", ss_t))
             ndf = float(t["df"])
             f_val = float(t["f_val"])
-            eta = ss_t / ss_total if ss_total > 0.0 else float("nan")
-            p_eta = ss_t / (ss_t + err_ss) if (ss_t + err_ss) > 0.0 else float("nan")
-            g_denom = ss_t + ss_err_all
-            g_eta = ss_t / g_denom if g_denom > 0.0 else float("nan")
-            omg_raw = (ss_t - ndf * ms_err) / (ss_total + ms_eb) if (ss_total + ms_eb) > 0.0 else float("nan")
+            eta = ss_t_s / ss_total_s if ss_total_s > 0.0 else float("nan")
+            p_eta = ss_t_s / (ss_t_s + err_ss_s) if (ss_t_s + err_ss_s) > 0.0 else float("nan")
+            g_denom = ss_t_s + ss_err_all_s
+            g_eta = ss_t_s / g_denom if g_denom > 0.0 else float("nan")
+            omg_raw = (ss_t_s - ndf * ms_err_s) / (ss_total_s + ms_eb_s) if (ss_total_s + ms_eb_s) > 0.0 else float("nan")
             omg = max(omg_raw, 0.0) if math.isfinite(omg_raw) else float("nan")
-            denom_po = ss_t + err_ss + b_err_ss + ms_eb
-            pomg_raw = (ss_t - ndf * ms_err) / denom_po if denom_po > 0.0 else float("nan")
+            denom_po = ss_t_s + err_ss_s + b_err_ss_s + ms_eb_s
+            pomg_raw = (ss_t_s - ndf * ms_err_s) / denom_po if denom_po > 0.0 else float("nan")
             pomg = max(pomg_raw, 0.0) if math.isfinite(pomg_raw) else float("nan")
             for cc in corrs:
                 eps = (
@@ -2179,16 +2264,17 @@ def anova_repeated_measures(
     b_rows_out: list[dict[str, Any]] = []
     for bt in core["between_terms"]:
         ss_b = float(bt["sum_sq"])
+        ss_b_s = float(bt.get("sum_sq_s", ss_b))
         ndf = float(bt["df"])
         p_b = float(bt["p"])
-        eta = ss_b / ss_total if ss_total > 0.0 else float("nan")
-        p_eta = ss_b / (ss_b + b_err_ss) if (ss_b + b_err_ss) > 0.0 else float("nan")
-        g_denom = ss_b + ss_err_all
-        g_eta = ss_b / g_denom if g_denom > 0.0 else float("nan")
-        omg_raw = (ss_b - ndf * ms_eb) / (ss_total + ms_eb) if (ss_total + ms_eb) > 0.0 else float("nan")
+        eta = ss_b_s / ss_total_s if ss_total_s > 0.0 else float("nan")
+        p_eta = ss_b_s / (ss_b_s + b_err_ss_s) if (ss_b_s + b_err_ss_s) > 0.0 else float("nan")
+        g_denom = ss_b_s + ss_err_all_s
+        g_eta = ss_b_s / g_denom if g_denom > 0.0 else float("nan")
+        omg_raw = (ss_b_s - ndf * ms_eb_s) / (ss_total_s + ms_eb_s) if (ss_total_s + ms_eb_s) > 0.0 else float("nan")
         omg = max(omg_raw, 0.0) if math.isfinite(omg_raw) else float("nan")
-        denom_po_b = ss_b + b_err_ss + ms_eb
-        pomg_raw = (ss_b - ndf * ms_eb) / denom_po_b if denom_po_b > 0.0 else float("nan")
+        denom_po_b = ss_b_s + b_err_ss_s + ms_eb_s
+        pomg_raw = (ss_b_s - ndf * ms_eb_s) / denom_po_b if denom_po_b > 0.0 else float("nan")
         pomg = max(pomg_raw, 0.0) if math.isfinite(pomg_raw) else float("nan")
         row = {
             "cases": term_display_str(bt["term"], display_map),
@@ -2350,7 +2436,7 @@ def anova_repeated_measures(
                     if len(arr) == 0:
                         continue
                     mean = float(np.mean(arr))
-                    sd = float(np.std(arr, ddof=1)) if len(arr) > 1 else float("nan")
+                    sd = safe_std(arr, ddof=1) if len(arr) > 1 else float("nan")
                     se = sd / math.sqrt(len(arr)) if math.isfinite(sd) else float("nan")
                     row = {fn: lv for fn, lv in zip(rm_names, rc)}
                     row.update({bf: lv for bf, lv in zip(opts.betweenSubjectFactors, bc)})
@@ -2370,7 +2456,7 @@ def anova_repeated_measures(
                     wide_df.get_column(c_col).cast(pl.Float64).to_numpy(), dtype=np.float64
                 )
                 mean = float(np.mean(arr))
-                sd = float(np.std(arr, ddof=1)) if len(arr) > 1 else float("nan")
+                sd = safe_std(arr, ddof=1) if len(arr) > 1 else float("nan")
                 se = sd / math.sqrt(len(arr)) if math.isfinite(sd) else float("nan")
                 row = {fn: lv for fn, lv in zip(rm_names, rc)}
                 row.update(

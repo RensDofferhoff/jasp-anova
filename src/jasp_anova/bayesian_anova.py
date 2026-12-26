@@ -370,6 +370,33 @@ def _slice_model_inputs(
     return c_terms, f_sub, r_sub, c_sub, lv_sub, eff_rf, eff_rr, eff_rc, rs_eff_sub
 
 
+def _rescale_extreme_vec(v: np.ndarray) -> tuple[np.ndarray, float, float, bool]:
+    """Normalize extreme-scale vectors (scale > 1e50 or < 1e-50) to O(1); no-op on normal scales."""
+    arr = np.asarray(v, dtype=np.float64)
+    if arr.size == 0 or not bool(np.all(np.isfinite(arr))):
+        return arr, 0.0, 1.0, False
+    mu = float(np.mean(arr))
+    d = arr - mu
+    sc = float(np.max(np.abs(d)))
+    if sc == 0.0 or not math.isfinite(sc):
+        return arr, mu, 1.0, False
+    if sc > 1e50 or sc < 1e-50:
+        return d / sc, mu, sc, True
+    return arr, 0.0, 1.0, False
+
+
+def _rescale_extreme_covs(
+    covariates: dict[str, list[float]],
+) -> tuple[dict[str, list[float]], dict[str, tuple[float, float, bool]]]:
+    out: dict[str, list[float]] = {}
+    meta: dict[str, tuple[float, float, bool]] = {}
+    for k, vals in covariates.items():
+        v_s, mu, sc, changed = _rescale_extreme_vec(np.asarray(vals, dtype=np.float64))
+        out[k] = v_s.tolist() if changed else vals
+        meta[k] = (mu, sc, changed)
+    return out, meta
+
+
 @jasp.step(cache="always")
 def _single_model_bf_step(
     y: np.ndarray,
@@ -390,11 +417,13 @@ def _single_model_bf_step(
     if not terms:
         return {"log_bf10": 0.0, "bf10": 1.0, "rel_error": 0.0}
     jb = _import_jaspbayes()
+    y_s, _, _, _ = _rescale_extreme_vec(y)
+    covs_s, _ = _rescale_extreme_covs(covariates)
     res = jb.lm_bf(
-        y=y.tolist(),
+        y=y_s.tolist(),
         fixed_factors=fixed_factors,
         random_factors=random_factors,
-        covariates=covariates,
+        covariates=covs_s,
         terms=terms,
         rscale_fixed=rscale_fixed,
         rscale_random=rscale_random,
@@ -430,11 +459,13 @@ def _posterior_sample_step(
 ) -> dict[str, Any]:
     """Gibbs posterior sampling for a single JZS linear model via `jaspbayes_rs.sample_posterior` (`cache="always"`)."""
     jb = _import_jaspbayes()
+    y_s, y_mu, y_sc, y_changed = _rescale_extreme_vec(y)
+    covs_s, cov_meta = _rescale_extreme_covs(covariates)
     post = jb.sample_posterior(
-        y=y.tolist(),
+        y=y_s.tolist(),
         fixed_factors=fixed_factors,
         random_factors=random_factors,
-        covariates=covariates,
+        covariates=covs_s,
         terms=terms,
         rscale_fixed=rscale_fixed,
         rscale_random=rscale_random,
@@ -458,30 +489,46 @@ def _posterior_sample_step(
     else:
         z_crit = float(stats.norm.ppf(1.0 - (1.0 - ci_level) / 2.0))
         r2_sd = max((r2_hi - r2_lo) / (2.0 * z_crit), 0.0) if z_crit > 0.0 else 0.0
-    sig2_mean = float(np.var(y, ddof=1)) if len(y) > 1 else 1.0
+    sig2_mean_s = float(np.var(y_s, ddof=1)) if len(y_s) > 1 else 1.0
     for s in post["summaries"]:
         if str(s["name"]) == "sig2":
-            sig2_mean = max(float(s["mean"]), 1e-12)
+            sig2_mean_s = max(float(s["mean"]), 1e-12)
             break
+    with np.errstate(over="ignore"):
+        sig2_mean = float(np.float64(sig2_mean_s) * (np.float64(y_sc) ** 2)) if y_changed else sig2_mean_s
     raw_param_draws: dict[str, Any] = post.get("param_draws") or {}
-    summaries = [
-        {
-            "name": str(s["name"]),
-            "mean": float(s["mean"]),
-            "sd": float(s["sd"]),
-            "median": float(s["median"]),
-            "ci_lower": float(s["ci_lower"]),
-            "ci_upper": float(s["ci_upper"]),
-        }
-        for s in post["summaries"]
-        if str(s["name"]) != "sig2" and not str(s["name"]).startswith("g_")
-    ]
-    kept_names = {s["name"] for s in summaries}
-    param_draws = {
-        nm: np.asarray(raw_param_draws[nm], dtype=np.float64)
-        for nm in kept_names
-        if nm in raw_param_draws
-    }
+
+    def _param_mult_shift(pname: str) -> tuple[float, float]:
+        if not y_changed and not any(m[2] for m in cov_meta.values()):
+            return 1.0, 0.0
+        if pname == "mu":
+            return y_sc, y_mu
+        parts = pname.split(":")
+        denom = 1.0
+        for part in parts:
+            if part in cov_meta and cov_meta[part][2]:
+                denom *= cov_meta[part][1]
+        return y_sc / denom, 0.0
+
+    summaries = []
+    param_draws: dict[str, np.ndarray] = {}
+    for s in post["summaries"]:
+        nm = str(s["name"])
+        if nm == "sig2" or nm.startswith("g_"):
+            continue
+        mult, shift = _param_mult_shift(nm)
+        summaries.append(
+            {
+                "name": nm,
+                "mean": shift + mult * float(s["mean"]),
+                "sd": abs(mult) * float(s["sd"]),
+                "median": shift + mult * float(s["median"]),
+                "ci_lower": shift + mult * float(s["ci_lower"]),
+                "ci_upper": shift + mult * float(s["ci_upper"]),
+            }
+        )
+        if nm in raw_param_draws:
+            param_draws[nm] = shift + mult * np.asarray(raw_param_draws[nm], dtype=np.float64)
     return {
         "summaries": summaries,
         "sig2_mean": sig2_mean,
@@ -502,8 +549,9 @@ def _bayes_posthoc_step(
     levels: list[str] | None = None,
 ) -> list[dict[str, Any]]:
     jb = _import_jaspbayes()
+    y_s, _, _, _ = _rescale_extreme_vec(y)
     res = jb.post_hoc_comparisons(
-        y=y.tolist(),
+        y=y_s.tolist(),
         factor_vals=factor_vals,
         paired=False,
         null_control=null_control,

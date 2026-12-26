@@ -479,24 +479,68 @@ def build_design_matrix(
     return X, term_col_indices, factor_levels
 
 
+def safe_std(arr: np.ndarray, *, ddof: int = 1) -> float:
+    """Scale-invariant standard deviation avoiding overflow on 1e200 and underflow on 1e-200."""
+    a = np.asarray(arr, dtype=np.float64)
+    n = len(a)
+    if n <= ddof or not bool(np.all(np.isfinite(a))):
+        return float("nan")
+    if bool(np.all(a == a[0])):
+        return 0.0
+    mu = float(np.mean(a))
+    if not math.isfinite(mu):
+        s_abs = float(np.max(np.abs(a)))
+        if s_abs == 0.0 or not math.isfinite(s_abs):
+            return float("nan")
+        mu = float(np.mean(a / s_abs)) * s_abs
+    d = a - mu
+    scale = float(np.max(np.abs(d)))
+    if scale == 0.0:
+        return 0.0
+    if not math.isfinite(scale):
+        return float("nan")
+    ds = d / scale
+    return float(scale * math.sqrt(float(np.dot(ds, ds)) / float(n - ddof)))
+
+
+def safe_var(arr: np.ndarray, *, ddof: int = 1) -> float:
+    """Scale-safe sample variance."""
+    sd = safe_std(arr, ddof=ddof)
+    if not math.isfinite(sd):
+        return float("nan")
+    with np.errstate(over="ignore"):
+        return float(np.float64(sd) ** 2)
+
+
 def orth_basis(X: np.ndarray, tol: float = 1e-10) -> np.ndarray:
-    """Rank-revealing orthonormal column basis `Q` for `range(X)` via SVD."""
+    """Rank-revealing orthonormal column basis `Q` for `range(X)` via column-scaled SVD."""
     if X.size == 0 or X.shape[1] == 0:
         return np.zeros((X.shape[0], 0), dtype=np.float64)
-    U, s, _ = np.linalg.svd(X, full_matrices=False)
+    col_scales = np.max(np.abs(X), axis=0)
+    nz = col_scales > 0.0
+    if not np.any(nz):
+        return np.zeros((X.shape[0], 0), dtype=np.float64)
+    Xs = X[:, nz] / col_scales[nz][None, :]
+    U, s, _ = np.linalg.svd(Xs, full_matrices=False)
     if s.size == 0 or s[0] <= 0.0:
         return np.zeros((X.shape[0], 0), dtype=np.float64)
-    rank = int(np.sum(s > max(X.shape) * np.finfo(np.float64).eps * s[0] + tol * s[0] * 1e-2))
+    rank = int(np.sum(s > max(Xs.shape) * np.finfo(np.float64).eps * s[0] + tol * s[0] * 1e-2))
     return U[:, :rank]
 
 
 def proj_ss_and_rank(X: np.ndarray, y: np.ndarray) -> tuple[float, int]:
-    """Return `(||P_X y||^2, rank(X))` robustly for any column subset."""
+    """Return `(||P_X y||^2, rank(X))` robustly for any column subset and response scale."""
     Q = orth_basis(X)
     if Q.shape[1] == 0:
         return 0.0, 0
-    proj = Q.T @ y
-    return float(np.sum(proj * proj)), int(Q.shape[1])
+    y_scale = float(np.max(np.abs(y))) if y.size else 0.0
+    if y_scale == 0.0 or not math.isfinite(y_scale):
+        return 0.0, int(Q.shape[1])
+    proj = Q.T @ (y / y_scale)
+    ss_s = float(np.sum(proj * proj))
+    with np.errstate(over="ignore"):
+        ss = float(np.float64(ss_s) * (np.float64(y_scale) ** 2))
+    return ss, int(Q.shape[1])
 
 
 # ── Effect Sizes & Noncentral-F Confidence Intervals ─────────────────────────
@@ -754,7 +798,7 @@ def compute_grouped_descriptives(
         if n == 0:
             return []
         mean = float(np.mean(yv))
-        sd = float(np.std(yv, ddof=1)) if n > 1 else float("nan")
+        sd = safe_std(yv, ddof=1) if n > 1 else float("nan")
         se = sd / math.sqrt(n) if n > 1 else float("nan")
         tc = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=n - 1)) if n > 1 else float("nan")
         return [
@@ -770,15 +814,24 @@ def compute_grouped_descriptives(
         ]
 
     # Single vectorized Polars aggregation -> O(N) then reorder by Classic Cartesian product
+    # Scale y to O(1) before Polars `.std(ddof=1)` so 1e200 / 1e-200 never overflow or underflow.
+    y_fin = y[np.isfinite(y)]
+    y_scale = float(np.max(np.abs(y_fin))) if y_fin.size else 1.0
+    if not (math.isfinite(y_scale) and y_scale > 0.0):
+        y_scale = 1.0
+    y_s = y / y_scale
     agg_df = (
         fac_df.select([pl.col(c).cast(pl.String) for c in factor_cols])
-        .with_columns(pl.Series("__y", y, dtype=pl.Float64))
+        .with_columns(
+            pl.Series("__y", y, dtype=pl.Float64),
+            pl.Series("__ys", y_s, dtype=pl.Float64),
+        )
         .filter(pl.col("__y").is_finite())
         .group_by(factor_cols, maintain_order=False)
         .agg(
             n=pl.len(),
             mean=pl.col("__y").mean(),
-            sd=pl.col("__y").std(ddof=1),
+            sd_s=pl.col("__ys").std(ddof=1),
         )
     )
     lookup: dict[tuple[str, ...], dict[str, Any]] = {}
@@ -793,7 +846,7 @@ def compute_grouped_descriptives(
             continue
         n = int(rec["n"])
         mean = float(rec["mean"])
-        sd = float(rec["sd"]) if rec["sd"] is not None else float("nan")
+        sd = float(rec["sd_s"]) * y_scale if rec["sd_s"] is not None else float("nan")
         se = sd / math.sqrt(n) if (n > 1 and math.isfinite(sd)) else float("nan")
         tc = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=n - 1)) if n > 1 else float("nan")
         item: dict[str, Any] = {c: lv for c, lv in zip(factor_cols, combo)}
@@ -1105,7 +1158,7 @@ def emit_anova_common_plots(
         r_arr = np.asarray(resid_vec, dtype=np.float64)
         valid = np.isfinite(r_arr)
         r_clean = r_arr[valid]
-        if len(r_clean) >= 3 and float(np.std(r_clean)) > 0.0:
+        if len(r_clean) >= 3 and safe_std(r_clean, ddof=0) > 0.0:
             with report.optional("plots/qq", title="Q-Q Plot of Residuals"):
                 jasp.check_limit(
                     "observations",
@@ -1276,7 +1329,7 @@ def bca_ci_summary(
     boot_med = float(np.median(valid))
     boot_mean = float(np.mean(valid))
     bias = boot_mean - float(theta_hat)
-    boot_se = float(np.std(valid, ddof=1))
+    boot_se = safe_std(valid, ddof=1)
 
     alpha = (1.0 - float(conf)) / 2.0
     alphas = (alpha, 1.0 - alpha)
@@ -1451,7 +1504,7 @@ def qq_plot_with_cri(
 
     if standardize:
         r_mu = float(np.mean(vals))
-        r_sd = float(np.std(vals, ddof=1))
+        r_sd = safe_std(vals, ddof=1)
         if math.isfinite(r_sd) and r_sd > 0.0:
             vals = (vals - r_mu) / r_sd
             lo_a = (lo_a - r_mu) / r_sd

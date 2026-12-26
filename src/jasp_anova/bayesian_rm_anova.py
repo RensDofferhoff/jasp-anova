@@ -833,6 +833,24 @@ def fit_bayesian_rm_anova(
     cell_arrays, rm_factor_dims, bs_specs, cov_specs, _ = _wide_arrays_from_df(
         wide_df, rm_factors, rm_cells, between_factors, covariates
     )
+    # Rescale extreme-scale cells (>1e50 or <1e-50) and covariates before calling jaspbayes_rs
+    # (Bayes factors are strictly location-and-scale invariant; no-op on normal scales).
+    if cell_arrays:
+        stacked = np.concatenate(cell_arrays)
+        c_mu = float(np.mean(stacked))
+        c_sc = float(np.max(np.abs(stacked - c_mu))) if stacked.size else 0.0
+        if math.isfinite(c_sc) and (c_sc > 1e50 or (0.0 < c_sc < 1e-50)):
+            cell_arrays = [np.ascontiguousarray((a - c_mu) / c_sc, dtype=np.float64) for a in cell_arrays]
+    if cov_specs:
+        scaled_covs = []
+        for cname, carr in cov_specs:
+            v_mu = float(np.mean(carr))
+            v_sc = float(np.max(np.abs(carr - v_mu))) if carr.size else 0.0
+            if math.isfinite(v_sc) and (v_sc > 1e50 or (0.0 < v_sc < 1e-50)):
+                scaled_covs.append((cname, np.ascontiguousarray((carr - v_mu) / v_sc, dtype=np.float64)))
+            else:
+                scaled_covs.append((cname, carr))
+        cov_specs = scaled_covs
 
     # Guard against accidentally dragging a high-cardinality ID column into Between-Subject Factors.
     max_bs_levels = max((int(n_lvls) for _, n_lvls, _ in bs_specs), default=0)
@@ -1526,9 +1544,16 @@ def compute_rm_post_hoc(
             title="Post Hoc Comparisons",
         )
         pairs = [(i, j) for i in range(k) for j in range(i + 1, k)]
+        # Scale cell differences to O(1) before Polars `.std(ddof=1)` so 1e200/1e-200 never overflow/underflow.
+        scale_exprs = [pl.col(c).cast(pl.Float64).abs().max().alias(f"__mx_{i}") for i, c in enumerate(rm_cells)]
+        mx_vals = [float(v) for v in wide_df.select(scale_exprs).row(0) if v is not None and math.isfinite(float(v))]
+        diff_scale = max(mx_vals) if mx_vals else 1.0
+        if not (math.isfinite(diff_scale) and diff_scale > 0.0):
+            diff_scale = 1.0
+
         agg_exprs: list[pl.Expr] = []
         for p_idx, (i, j) in enumerate(pairs):
-            diff = level_exprs[i] - level_exprs[j]
+            diff = (level_exprs[i] - level_exprs[j]) / diff_scale
             agg_exprs.append(diff.mean().alias(f"__dm_{p_idx}"))
             agg_exprs.append(diff.std(ddof=1).alias(f"__ds_{p_idx}"))
         stat_row = wide_df.select(agg_exprs).row(0)
@@ -1539,9 +1564,9 @@ def compute_rm_post_hoc(
 
         out_rows: list[PostHocRow] = []
         for p_idx, (i, j) in enumerate(pairs):
-            mean_d = float(stat_row[2 * p_idx])
+            mean_d = float(stat_row[2 * p_idx]) * diff_scale
             raw_sd = stat_row[2 * p_idx + 1]
-            sd_d = float(raw_sd) if raw_sd is not None else 0.0
+            sd_d = float(raw_sd) * diff_scale if raw_sd is not None else 0.0
             if sd_d == 0.0 or not math.isfinite(sd_d):
                 raise ValueError(
                     f"Zero variance in paired differences between '{level_order[i]}' and '{level_order[j]}'."
@@ -1861,14 +1886,26 @@ def _wide_cell_summary(
     rm_cells: list[str],
     between_factors: list[str],
 ) -> pl.DataFrame:
-    """Aggregate wide RM data into exact `(n, mean, m2)` per `(RM levels..., between_factors...)` cell."""
+    """Aggregate wide RM data into exact `(n, mean, m2_s, scale)` per `(RM levels..., between_factors...)` cell."""
     combos = list(itertools.product(*[f.levels for f in rm_factors]))
     rm_names = [f.name for f in rm_factors]
+    scale_vals = [
+        float(v)
+        for v in wide_df.select(
+            [pl.col(c).cast(pl.Float64).abs().max().alias(f"__s_{i}") for i, c in enumerate(rm_cells)]
+        ).row(0)
+        if v is not None and math.isfinite(float(v))
+    ]
+    cell_scale = max(scale_vals) if scale_vals else 1.0
+    if not (math.isfinite(cell_scale) and cell_scale > 0.0):
+        cell_scale = 1.0
+
     aggs: list[pl.Expr] = [pl.len().alias("__n")]
     for i, cell_col in enumerate(rm_cells):
         col_f = pl.col(cell_col).cast(pl.Float64)
+        col_s = col_f / cell_scale
         aggs.append(col_f.mean().alias(f"__mean_{i}"))
-        aggs.append(col_f.var(ddof=1).alias(f"__var_{i}"))
+        aggs.append(col_s.var(ddof=1).alias(f"__var_{i}"))
 
     if between_factors:
         bf_ranks = {
@@ -1895,14 +1932,15 @@ def _wide_cell_summary(
         for br in b_rows:
             n = int(br["__n"])
             mean = float(br[m_key])
-            var = float(br[v_key]) if br[v_key] is not None else 0.0
-            m2 = (n - 1) * var if n > 1 else 0.0
+            var_s = float(br[v_key]) if br[v_key] is not None else 0.0
+            m2_s = (n - 1) * var_s if n > 1 else 0.0
             row: dict[str, Any] = dict(rm_vals)
             for bf in between_factors:
                 row[bf] = str(br[bf])
             row["n"] = n
             row["mean"] = mean
-            row["m2"] = m2
+            row["m2"] = m2_s
+            row["scale"] = cell_scale
             rows.append(row)
     return pl.DataFrame(rows)
 
@@ -1911,24 +1949,29 @@ def _pool_cell_summary(
     cell_df: pl.DataFrame,
     group_cols: list[str],
 ) -> list[dict[str, Any]]:
-    """Pool exact `(n, mean, sd)` across any factor subset via Chan's parallel variance formula."""
-    grouped = cell_df.group_by(group_cols, maintain_order=True).agg(
-        n_list=pl.col("n"),
-        mean_list=pl.col("mean"),
-        m2_list=pl.col("m2"),
-    )
+    """Pool exact `(n, mean, sd)` across any factor subset via scale-safe Chan's parallel variance formula."""
+    has_scale = "scale" in cell_df.columns
+    agg_exprs = [
+        pl.col("n").alias("n_list"),
+        pl.col("mean").alias("mean_list"),
+        pl.col("m2").alias("m2_list"),
+    ]
+    if has_scale:
+        agg_exprs.append(pl.col("scale").alias("scale_list"))
+    grouped = cell_df.group_by(group_cols, maintain_order=True).agg(agg_exprs)
     out: list[dict[str, Any]] = []
     for r in grouped.iter_rows(named=True):
         ns = r["n_list"]
         ms = r["mean_list"]
         m2s = r["m2_list"]
+        sc = float(r["scale_list"][0]) if (has_scale and r["scale_list"]) else 1.0
         n_tot = int(sum(ns))
         mean_tot = sum(ni * mi for ni, mi in zip(ns, ms)) / n_tot if n_tot > 0 else 0.0
-        m2_tot = sum(
-            m2i + ni * (mi - mean_tot) * (mi - mean_tot)
+        m2_tot_s = sum(
+            m2i + ni * ((mi - mean_tot) / sc) ** 2
             for ni, mi, m2i in zip(ns, ms, m2s)
         )
-        sd_tot = math.sqrt(max(m2_tot, 0.0) / (n_tot - 1)) if n_tot > 1 else 0.0
+        sd_tot = math.sqrt(max(m2_tot_s, 0.0) / (n_tot - 1)) * sc if n_tot > 1 else 0.0
         item: dict[str, Any] = {c: str(r[c]) for c in group_cols}
         item["n"] = n_tot
         item["mean"] = mean_tot

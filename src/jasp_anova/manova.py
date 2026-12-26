@@ -142,6 +142,12 @@ def _manova_fit_step(
         ]
     )
     n, n_resp = Y.shape
+    # Column-scale Y to O(1) before forming SSP matrices so extreme or heterogeneous DV scales
+    # (e.g. 1e200, 1e-200, or contExpon + contOutlier) never overflow, underflow, or trigger false singularity.
+    y_col_scales = np.max(np.abs(Y), axis=0)
+    y_col_scales = np.where((y_col_scales > 0.0) & np.isfinite(y_col_scales), y_col_scales, 1.0)
+    Y_s = Y / y_col_scales[None, :]
+
     X, term_col_idxs, factor_levels = build_design_matrix(
         df, factor_cols, [], term_comps, include_intercept=True
     )
@@ -167,7 +173,7 @@ def _manova_fit_step(
         df_t = int(Q_new.shape[1])
         if df_t <= 0:
             continue
-        eff = Q_new.T @ Y
+        eff = Q_new.T @ Y_s
         H_t = eff.T @ eff
         Q_acc = np.hstack([Q_acc, Q_new])
         if t_obj is not None or include_intercept:
@@ -176,7 +182,7 @@ def _manova_fit_step(
     df_res = n - int(Q_acc.shape[1])
     if df_res <= 0:
         raise ValueError("Not enough residual degrees of freedom for MANOVA.")
-    resid = Y - Q_acc @ (Q_acc.T @ Y)
+    resid = Y_s - Q_acc @ (Q_acc.T @ Y_s)
     SS_res = resid.T @ resid
     if np.linalg.matrix_rank(SS_res) < n_resp:
         raise ValueError("MANOVA residual covariance matrix is singular.")
@@ -229,13 +235,21 @@ def _manova_fit_step(
     uni_out: dict[str, list[dict[str, Any]]] = {}
     for d_idx, dv in enumerate(dep_cols):
         rows_d: list[dict[str, Any]] = []
-        ss_res_d = float(SS_res[d_idx, d_idx])
-        ms_res_d = ss_res_d / float(df_res)
+        with np.errstate(over="ignore"):
+            sc2 = np.float64(y_col_scales[d_idx]) ** 2
+        ss_res_s_d = float(SS_res[d_idx, d_idx])
+        ms_res_s_d = ss_res_s_d / float(df_res)
+        with np.errstate(over="ignore"):
+            ss_res_d = float(np.float64(ss_res_s_d) * sc2)
+            ms_res_d = float(np.float64(ms_res_s_d) * sc2)
         for t_obj, df_t, H_t in term_ssps:
-            ss_t_d = float(H_t[d_idx, d_idx])
-            ms_t_d = ss_t_d / float(df_t)
-            f_d = ms_t_d / ms_res_d if ms_res_d > 0.0 else float("nan")
+            ss_t_s_d = float(H_t[d_idx, d_idx])
+            ms_t_s_d = ss_t_s_d / float(df_t)
+            f_d = ms_t_s_d / ms_res_s_d if ms_res_s_d > 0.0 else float("nan")
             p_d = float(stats.f.sf(f_d, df_t, df_res)) if math.isfinite(f_d) else float("nan")
+            with np.errstate(over="ignore"):
+                ss_t_d = float(np.float64(ss_t_s_d) * sc2)
+                ms_t_d = float(np.float64(ms_t_s_d) * sc2)
             rows_d.append(
                 {
                     "term": t_obj,
@@ -280,6 +294,10 @@ def _manova_boxm_step(
         ]
     )
     n_resp = Y.shape[1]
+    Yc = Y - np.mean(Y, axis=0, keepdims=True)
+    y_sc = np.max(np.abs(Yc), axis=0)
+    y_sc = np.where((y_sc > 0.0) & np.isfinite(y_sc), y_sc, 1.0)
+    Y_s = Yc / y_sc[None, :]
     cell_keys = df.select(
         pl.concat_str([pl.col(c).cast(pl.String) for c in factor_cols], separator="\x1f").alias("__cell")
     ).get_column("__cell").to_list()
@@ -292,7 +310,7 @@ def _manova_boxm_step(
         if len(idx_g) - 1 < n_resp:
             continue
         dfs.append(float(len(idx_g) - 1))
-        mats.append(np.cov(Y[idx_g], rowvar=False, ddof=1))
+        mats.append(np.cov(Y_s[idx_g], rowvar=False, ddof=1))
     if nlev < 2:
         return {
             "chi_sq": float("nan"),
@@ -348,11 +366,23 @@ def _manova_shapiro_step(
     n, n_resp = Y.shape
     if 12 <= n <= 5000 and n > n_resp:
         Yc = Y - np.mean(Y, axis=0, keepdims=True)
-        S = np.cov(Y, rowvar=False, ddof=1)
+        # Uniform scalar scaling preserves the exact eigenbasis of S while avoiding overflow/underflow.
+        # If column scales differ by > 1e6 (e.g. contExpon vs contOutlier), standardize columns so S is invertible.
+        col_sc = np.max(np.abs(Yc), axis=0)
+        nz_sc = col_sc[col_sc > 0.0]
+        if nz_sc.size == n_resp:
+            ratio = float(np.max(nz_sc) / np.min(nz_sc))
+            if ratio > 1e6:
+                Ys = Yc / col_sc[None, :]
+            else:
+                Ys = Yc / float(np.max(nz_sc))
+        else:
+            Ys = Yc
+        S = np.cov(Ys, rowvar=False, ddof=1)
         eigvals, eigvecs = np.linalg.eigh(S)
         if np.all(eigvals > 1e-12):
             S_inv_half = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
-            Z = Yc @ S_inv_half
+            Z = Ys @ S_inv_half
             ws = [float(stats.shapiro(Z[:, j]).statistic) for j in range(n_resp)]
             w_star = float(np.mean(ws))
             ln_n = math.log(float(n))

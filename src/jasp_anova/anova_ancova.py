@@ -47,6 +47,8 @@ from ._common import (
     partial_eta_ci_from_f,
     partial_omega_ci_from_f,
     proj_ss_and_rank,
+    safe_std,
+    safe_var,
     sanitize_row,
     term_display_str,
     term_key_canon,
@@ -321,97 +323,132 @@ def _fit_linear_model_and_ss(
     Xw = X * sqrt_w[:, None]
     yw = y * sqrt_w
 
-    U, s, Vt = np.linalg.svd(Xw, full_matrices=False)
-    tol = max(Xw.shape) * np.finfo(np.float64).eps * (s[0] if s.size else 1.0)
+    # Column-scale Xw and scalar-scale yw to O(1) so extreme scales (1e-200..1e200)
+    # never distort SVD rank or overflow/underflow sums of squares and standard errors.
+    col_scales = np.max(np.abs(Xw), axis=0) if Xw.size else np.ones(Xw.shape[1], dtype=np.float64)
+    col_scales = np.where(col_scales > 0.0, col_scales, 1.0)
+    Xw_s = Xw / col_scales[None, :]
+
+    y_scale = float(np.max(np.abs(yw))) if yw.size else 1.0
+    if not (math.isfinite(y_scale) and y_scale > 0.0):
+        y_scale = 1.0
+    yw_s = yw / y_scale
+
+    U, s, Vt = np.linalg.svd(Xw_s, full_matrices=False)
+    tol = max(Xw_s.shape) * np.finfo(np.float64).eps * (s[0] if s.size else 1.0)
     rank = int(np.sum(s > tol)) if s.size else 0
-    if sum_of_squares == "type3" and rank < Xw.shape[1]:
+    if sum_of_squares == "type3" and rank < Xw_s.shape[1]:
         raise ValueError(
             "Your design contains empty cells. Please try a different type of sum of squares or remove an interaction effect from the model."
         )
-    if factor_levels_override is not None and rank < Xw.shape[1]:
+    if factor_levels_override is not None and rank < Xw_s.shape[1]:
         raise ValueError("Rank deficiency in bootstrap/resample design matrix.")
 
     U_r = U[:, :rank]
     s_r = s[:rank]
     Vt_r = Vt[:rank, :]
-    beta = Vt_r.T @ ((U_r.T @ yw) / s_r)
-    fitted = X @ beta
+    beta_s = Vt_r.T @ ((U_r.T @ yw_s) / s_r)
+    beta = (beta_s * y_scale) / col_scales
+    fitted_s = (X / col_scales[None, :]) @ beta_s
+    fitted = fitted_s * y_scale
     raw_residuals = y - fitted
 
     df_res = max(n - rank, 0)
     if df_res <= 0:
         if not allow_zero_df_res:
             raise ValueError("Not enough residual degrees of freedom to estimate error variance.")
-        rw = raw_residuals * sqrt_w
+        rw_s = np.zeros_like(yw_s)
+        ss_res_s = 0.0
+        ms_res_s = 0.0
         ss_res = 0.0
         ms_res = 0.0
     else:
-        rw = raw_residuals * sqrt_w
-        ss_res = float(np.dot(rw, rw))
-        ms_res = ss_res / float(df_res)
+        rw_s = yw_s - (Xw_s @ beta_s)
+        ss_res_s = float(np.dot(rw_s, rw_s))
+        ms_res_s = ss_res_s / float(df_res)
+        with np.errstate(over="ignore"):
+            y_scale_sq = np.float64(y_scale) ** 2
+            ss_res = float(np.float64(ss_res_s) * y_scale_sq)
+            ms_res = float(np.float64(ms_res_s) * y_scale_sq)
 
-    # Covariance of beta = ms_res * (Xw^T Xw)^+
-    inv_gram = (Vt_r.T / (s_r * s_r)) @ Vt_r
-    cov_beta = ms_res * inv_gram
+    # Covariance of beta_s = ms_res_s * (Xw_s^T Xw_s)^+ (always O(1))
+    inv_gram_s = (Vt_r.T / (s_r * s_r)) @ Vt_r
+    cov_beta_s = ms_res_s * inv_gram_s
+    with np.errstate(over="ignore", invalid="ignore"):
+        scale_vec = np.float64(y_scale) / col_scales
+        cov_beta = (cov_beta_s * scale_vec[:, None]) * scale_vec[None, :]
 
     # Leverage h_i = ||U_r[i, :]||^2
     h = np.sum(U_r * U_r, axis=1)
     denom_h = np.maximum(1.0 - h, 1e-12)
-    sigma = math.sqrt(max(ms_res, 0.0))
-    if sigma > 0.0:
-        std_residuals = rw / (sigma * np.sqrt(denom_h))
+    sigma_s = math.sqrt(max(ms_res_s, 0.0))
+    sigma = sigma_s * y_scale
+    if sigma_s > 0.0:
+        std_residuals = rw_s / (sigma_s * np.sqrt(denom_h))
         r2 = std_residuals * std_residuals
         stud_residuals = std_residuals * np.sqrt(
             np.maximum((df_res - 1.0) / np.maximum(df_res - r2, 1e-12), 0.0)
         )
     else:
-        std_residuals = np.zeros_like(rw)
-        stud_residuals = np.zeros_like(rw)
+        std_residuals = np.zeros_like(rw_s)
+        stud_residuals = np.zeros_like(rw_s)
 
     jack_beta: np.ndarray | None = None
     jack_sigma: np.ndarray | None = None
     if compute_jackknife and rank > 0 and df_res > 1:
         good_h = (1.0 - h) > 1e-10
         denom_exact = np.where(good_h, 1.0 - h, 1.0)
-        delta_beta = (Vt_r.T / s_r) @ U_r.T
-        jack_beta = np.where(
+        delta_beta_s = (Vt_r.T / s_r) @ U_r.T
+        jack_beta_s = np.where(
             good_h[:, None],
-            beta[None, :] - ((rw / denom_exact)[:, None] * delta_beta.T),
+            beta_s[None, :] - ((rw_s / denom_exact)[:, None] * delta_beta_s.T),
             np.nan,
         )
-        ss_res_jack = np.where(good_h, ss_res - (rw * rw) / denom_exact, np.nan)
-        jack_sigma = np.where(
-            good_h,
-            np.sqrt(np.maximum(ss_res_jack / float(df_res - 1), 0.0)),
-            np.nan,
+        jack_beta = (jack_beta_s * y_scale) / col_scales[None, :]
+        ss_res_jack_s = np.where(good_h, ss_res_s - (rw_s * rw_s) / denom_exact, np.nan)
+        jack_sigma = (
+            np.where(
+                good_h,
+                np.sqrt(np.maximum(ss_res_jack_s / float(df_res - 1), 0.0)),
+                np.nan,
+            )
+            * y_scale
         )
 
     term_rows: list[dict[str, Any]] = []
     if compute_ss:
-        ss_full_proj = float(np.sum((U_r.T @ yw) ** 2))
+        ss_full_proj_s = float(np.sum((U_r.T @ yw_s) ** 2))
+        with np.errstate(over="ignore"):
+            y_scale_sq_f = np.float64(y_scale) ** 2
+
+        def _make_term_row(t_name: list[str], ss_t_s: float, df_t: int) -> dict[str, Any]:
+            ms_t_s = ss_t_s / float(df_t)
+            f_t = ms_t_s / ms_res_s if ms_res_s > 0.0 else float("nan")
+            p_t = float(stats.f.sf(f_t, df_t, df_res)) if math.isfinite(f_t) else float("nan")
+            with np.errstate(over="ignore"):
+                ss_t = float(np.float64(ss_t_s) * y_scale_sq_f)
+                ms_t = float(np.float64(ms_t_s) * y_scale_sq_f)
+            return {
+                "term": t_name,
+                "sum_sq": ss_t,
+                "sum_sq_s": ss_t_s,
+                "df": float(df_t),
+                "mean_sq": ms_t,
+                "f_val": f_t,
+                "p": p_t,
+            }
+
         if sum_of_squares == "type1":
-            prev_ss, prev_rank = proj_ss_and_rank(Xw[:, :1], yw)
+            prev_ss, prev_rank = proj_ss_and_rank(Xw_s[:, :1], yw_s)
             for t, idxs in zip(term_comps, term_col_idxs):
                 end_col = (idxs[-1] + 1) if idxs else 1
-                cur_ss, cur_rank = proj_ss_and_rank(Xw[:, :end_col], yw)
-                ss_t = max(cur_ss - prev_ss, 0.0)
+                cur_ss, cur_rank = proj_ss_and_rank(Xw_s[:, :end_col], yw_s)
+                ss_t_s = max(cur_ss - prev_ss, 0.0)
                 df_t = max(cur_rank - prev_rank, 0)
                 prev_ss, prev_rank = cur_ss, cur_rank
                 if df_t <= 0:
                     continue
-                ms_t = ss_t / float(df_t)
-                f_t = ms_t / ms_res if ms_res > 0.0 else float("nan")
-                p_t = float(stats.f.sf(f_t, df_t, df_res)) if math.isfinite(f_t) else float("nan")
-                term_rows.append(
-                    {
-                        "term": t,
-                        "sum_sq": ss_t,
-                        "df": float(df_t),
-                        "mean_sq": ms_t,
-                        "f_val": f_t,
-                        "p": p_t,
-                    }
-                )
+                term_rows.append(_make_term_row(t, ss_t_s, df_t))
         elif sum_of_squares == "type2":
             term_sets = [set(t) for t in term_comps]
             for j, (t, idxs) in enumerate(zip(term_comps, term_col_idxs)):
@@ -425,59 +462,40 @@ def _fit_linear_model_and_ss(
                         keep_with_t.extend(k_cols)
                     elif k_idx == j:
                         keep_with_t.extend(k_cols)
-                ss_0, rk_0 = proj_ss_and_rank(Xw[:, keep_no_rel], yw)
-                ss_1, rk_1 = proj_ss_and_rank(Xw[:, keep_with_t], yw)
+                ss_0, rk_0 = proj_ss_and_rank(Xw_s[:, keep_no_rel], yw_s)
+                ss_1, rk_1 = proj_ss_and_rank(Xw_s[:, keep_with_t], yw_s)
                 df_t = max(rk_1 - rk_0, 0)
                 if df_t <= 0:
                     continue
-                ss_t = max(ss_1 - ss_0, 0.0)
-                ms_t = ss_t / float(df_t)
-                f_t = ms_t / ms_res if ms_res > 0.0 else float("nan")
-                p_t = float(stats.f.sf(f_t, df_t, df_res)) if math.isfinite(f_t) else float("nan")
-                term_rows.append(
-                    {
-                        "term": t,
-                        "sum_sq": ss_t,
-                        "df": float(df_t),
-                        "mean_sq": ms_t,
-                        "f_val": f_t,
-                        "p": p_t,
-                    }
-                )
+                ss_t_s = max(ss_1 - ss_0, 0.0)
+                term_rows.append(_make_term_row(t, ss_t_s, df_t))
         else:  # type3
-            all_col_mask = np.ones(Xw.shape[1], dtype=bool)
+            all_col_mask = np.ones(Xw_s.shape[1], dtype=bool)
             for t, idxs in zip(term_comps, term_col_idxs):
                 if not idxs:
                     continue
                 mask = all_col_mask.copy()
                 mask[idxs] = False
-                ss_red, rk_red = proj_ss_and_rank(Xw[:, mask], yw)
+                ss_red, rk_red = proj_ss_and_rank(Xw_s[:, mask], yw_s)
                 df_t = rank - rk_red
                 if df_t <= 0:
                     continue
-                ss_t = max(ss_full_proj - ss_red, 0.0)
-                ms_t = ss_t / float(df_t)
-                f_t = ms_t / ms_res if ms_res > 0.0 else float("nan")
-                p_t = float(stats.f.sf(f_t, df_t, df_res)) if math.isfinite(f_t) else float("nan")
-                term_rows.append(
-                    {
-                        "term": t,
-                        "sum_sq": ss_t,
-                        "df": float(df_t),
-                        "mean_sq": ms_t,
-                        "f_val": f_t,
-                        "p": p_t,
-                    }
-                )
+                ss_t_s = max(ss_full_proj_s - ss_red, 0.0)
+                term_rows.append(_make_term_row(t, ss_t_s, df_t))
 
     return {
         "term_rows": term_rows,
         "ss_res": ss_res,
+        "ss_res_s": ss_res_s,
         "df_res": float(df_res),
         "ms_res": ms_res,
+        "ms_res_s": ms_res_s,
+        "y_scale": y_scale,
+        "col_scales": col_scales,
         "sigma": sigma,
         "beta": beta,
         "cov_beta": cov_beta,
+        "cov_beta_s": cov_beta_s,
         "fitted": fitted,
         "raw_residuals": raw_residuals,
         "std_residuals": std_residuals,
@@ -492,6 +510,19 @@ def _fit_linear_model_and_ss(
     }
 
 
+def _quad_se(C: np.ndarray, core: dict[str, Any]) -> np.ndarray:
+    """Scale-safe standard errors sqrt(diag(C @ cov_beta @ C^T)) avoiding overflow/underflow."""
+    C_2d = np.atleast_2d(np.asarray(C, dtype=np.float64))
+    cov_s = core.get("cov_beta_s")
+    col_scales = core.get("col_scales")
+    y_scale = float(core.get("y_scale", 1.0))
+    if cov_s is not None and col_scales is not None:
+        C_s = C_2d / col_scales[None, :]
+        return np.sqrt(np.maximum(np.sum((C_s @ cov_s) * C_s, axis=1), 0.0)) * y_scale
+    cov_beta = core["cov_beta"]
+    return np.sqrt(np.maximum(np.sum((C_2d @ cov_beta) * C_2d, axis=1), 0.0))
+
+
 def _enrich_table_with_effect_sizes(
     term_rows: list[dict[str, Any]],
     ss_res: float,
@@ -501,31 +532,36 @@ def _enrich_table_with_effect_sizes(
     ci_level: float,
     *,
     compute_ci: bool = False,
+    ss_res_s: float | None = None,
+    ms_res_s: float | None = None,
 ) -> list[dict[str, Any]]:
     """Compute eta^2, partial eta^2, omega^2, partial omega^2, generalized eta^2, and CIs."""
-    ss_total = sum(float(r["sum_sq"]) for r in term_rows) + ss_res
+    use_scaled = ss_res_s is not None and ms_res_s is not None and all("sum_sq_s" in r for r in term_rows)
+    ss_res_eff = float(ss_res_s) if use_scaled and ss_res_s is not None else float(ss_res)
+    ms_res_eff = float(ms_res_s) if use_scaled and ms_res_s is not None else float(ms_res)
+    ss_total = sum(float(r["sum_sq_s"] if use_scaled else r["sum_sq"]) for r in term_rows) + ss_res_eff
     out: list[dict[str, Any]] = []
     for r in term_rows:
-        ss_i = float(r["sum_sq"])
+        ss_i = float(r["sum_sq_s"] if use_scaled else r["sum_sq"])
         df_i = float(r["df"])
         f_i = float(r["f_val"])
         p_i = float(r["p"])
 
         eta = ss_i / ss_total if ss_total > 0.0 else float("nan")
-        p_eta = ss_i / (ss_i + ss_res) if (ss_i + ss_res) > 0.0 else float("nan")
+        p_eta = ss_i / (ss_i + ss_res_eff) if (ss_i + ss_res_eff) > 0.0 else float("nan")
         omg_raw = (
-            (ss_i - df_i * ms_res) / (ss_total + ms_res)
-            if (ss_total + ms_res) > 0.0
+            (ss_i - df_i * ms_res_eff) / (ss_total + ms_res_eff)
+            if (ss_total + ms_res_eff) > 0.0
             else float("nan")
         )
         omg = max(omg_raw, 0.0) if math.isfinite(omg_raw) else float("nan")
         pomg_raw = (
-            (ss_i - df_i * ms_res) / (ss_i + (float(n_obs) - df_i) * ms_res)
-            if (ss_i + (float(n_obs) - df_i) * ms_res) > 0.0
+            (ss_i - df_i * ms_res_eff) / (ss_i + (float(n_obs) - df_i) * ms_res_eff)
+            if (ss_i + (float(n_obs) - df_i) * ms_res_eff) > 0.0
             else float("nan")
         )
         pomg = max(pomg_raw, 0.0) if math.isfinite(pomg_raw) else float("nan")
-        ges = ss_i / (ss_i + ss_res) if (ss_i + ss_res) > 0.0 else float("nan")
+        ges = ss_i / (ss_i + ss_res_eff) if (ss_i + ss_res_eff) > 0.0 else float("nan")
 
         row = {
             **r,
@@ -624,11 +660,16 @@ def _anova_core_step(
     return {
         "term_rows": fit["term_rows"],
         "ss_res": fit["ss_res"],
+        "ss_res_s": fit["ss_res_s"],
         "df_res": fit["df_res"],
         "ms_res": fit["ms_res"],
+        "ms_res_s": fit["ms_res_s"],
+        "y_scale": fit["y_scale"],
+        "col_scales": fit["col_scales"],
         "sigma": fit["sigma"],
         "beta": fit["beta"],
         "cov_beta": fit["cov_beta"],
+        "cov_beta_s": fit["cov_beta_s"],
         "fitted": fit["fitted"],
         "raw_residuals": fit["raw_residuals"],
         "std_residuals": fit["std_residuals"],
@@ -648,7 +689,11 @@ def _anova_brown_forsythe_step(
     base_row: dict[str, Any],
 ) -> tuple[str, list[dict[str, Any]], float]:
     """One-way Brown-Forsythe homogeneity correction."""
-    y_arr = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    y_raw = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    y_mu = float(np.mean(y_raw))
+    y_d = y_raw - y_mu
+    y_sc = float(np.max(np.abs(y_d)))
+    y_arr = y_d / y_sc if (math.isfinite(y_sc) and y_sc > 0.0) else y_d
     g_arr = df_sub.get_column(f_col).cast(pl.String).to_numpy()
     ns = np.array([float(np.sum(g_arr == lv)) for lv in lvls])
     means = np.array([float(np.mean(y_arr[g_arr == lv])) for lv in lvls])
@@ -687,7 +732,11 @@ def _anova_welch_step(
     base_row: dict[str, Any],
 ) -> tuple[tuple[str, list[dict[str, Any]], float], str | None, list[str]]:
     """One-way Welch homogeneity correction."""
-    y_arr = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    y_raw = np.asarray(df_sub.get_column(dep_col).cast(pl.Float64).to_numpy(), dtype=np.float64)
+    y_mu = float(np.mean(y_raw))
+    y_d = y_raw - y_mu
+    y_sc = float(np.max(np.abs(y_d)))
+    y_arr = y_d / y_sc if (math.isfinite(y_sc) and y_sc > 0.0) else y_d
     g_arr = df_sub.get_column(f_col).cast(pl.String).to_numpy()
     ns = np.array([float(np.sum(g_arr == lv)) for lv in lvls])
     means = np.array([float(np.mean(y_arr[g_arr == lv])) for lv in lvls])
@@ -743,7 +792,9 @@ def _anova_levene_step(
     """Levene's test on |raw_residuals| across fixed factor combinations."""
     if not fixed_factors:
         return None
-    abs_res = np.abs(raw_residuals)
+    abs_raw = np.abs(raw_residuals)
+    r_sc = float(np.max(abs_raw)) if abs_raw.size else 0.0
+    abs_res = abs_raw / r_sc if (math.isfinite(r_sc) and r_sc > 0.0) else abs_raw
     cell_keys = df_facs.select(
         pl.concat_str([pl.col(c).cast(pl.String) for c in fixed_factors], separator="\x1f").alias("__cell")
     ).get_column("__cell")
@@ -883,7 +934,7 @@ def _anova_contrast_item_step(
         w_j = W[:, j]
         c_vec = w_j @ L_em
         est = float(c_vec @ beta)
-        se = math.sqrt(max(float(c_vec @ cov_beta @ c_vec), 0.0))
+        se = float(_quad_se(c_vec, core)[0])
         t_val = est / se if se > 0.0 else float("nan")
         p_val = float(2.0 * stats.t.sf(abs(t_val), df=df_res)) if math.isfinite(t_val) else float("nan")
         d_val, _, _, _ = eff_size_cohen_d_and_ci(
@@ -966,8 +1017,9 @@ def _anova_mm_term_step(
     cov_beta = core["cov_beta"]
     df_res = float(core["df_res"])
     ests_raw = L_em @ beta
-    ses_raw = np.sqrt(np.maximum(np.sum((L_em @ cov_beta) * L_em, axis=1), 0.0))
-    t_raw = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
+    ses_raw = _quad_se(L_em, core)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_raw = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
     p_raw = np.where(np.isfinite(t_raw), 2.0 * stats.t.sf(np.abs(t_raw), df=df_res), np.nan)
     return {
         "vars": vs,
@@ -1098,8 +1150,9 @@ def _anova_posthoc_term_step(
 
     C_pw = np.vstack([L_em[i] - L_em[j] for i, j in pairs])
     ests_raw = C_pw @ beta
-    ses_raw = np.sqrt(np.maximum(np.sum((C_pw @ cov_beta) * C_pw, axis=1), 0.0))
-    ts = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
+    ses_raw = _quad_se(C_pw, core)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ts = np.where(ses_raw > 0.0, ests_raw / ses_raw, np.nan)
     p_raw = np.where(np.isfinite(ts), 2.0 * stats.t.sf(np.abs(ts), df=df_res), np.nan)
     mu_vec = L_em @ beta
     cd_raw = np.empty(len(pairs), dtype=np.float64)
@@ -1197,8 +1250,9 @@ def _anova_posthoc_cond_term_step(
             sub_pairs = [(a, b) for ii, a in enumerate(sub_idxs) for b in sub_idxs[ii + 1 :]]
             C_sub = np.vstack([L_em[a] - L_em[b] for a, b in sub_pairs])
             s_est_raw = C_sub @ beta
-            s_se_raw = np.sqrt(np.maximum(np.sum((C_sub @ cov_beta) * C_sub, axis=1), 0.0))
-            s_t = np.where(s_se_raw > 0.0, s_est_raw / s_se_raw, np.nan)
+            s_se_raw = _quad_se(C_sub, core)
+            with np.errstate(divide="ignore", invalid="ignore"):
+                s_t = np.where(s_se_raw > 0.0, s_est_raw / s_se_raw, np.nan)
             s_pr = np.where(np.isfinite(s_t), 2.0 * stats.t.sf(np.abs(s_t), df=df_res), np.nan)
             s_ptuk = np.where(
                 np.isfinite(s_t),
@@ -1488,11 +1542,14 @@ def _anova_dunnett_factor_step(
         return None
     lv1 = [c[0] for c in c1]
     C_dn = np.vstack([L1[i] - L1[0] for i in range(1, k1)])
-    cov_dn = C_dn @ fit1["cov_beta"] @ C_dn.T
-    sd_dn = np.sqrt(np.maximum(np.diag(cov_dn), 1e-18))
-    corr_dn = cov_dn / np.outer(sd_dn, sd_dn)
+    C_dn_s = C_dn / fit1["col_scales"][None, :]
+    cov_dn_s = C_dn_s @ fit1["cov_beta_s"] @ C_dn_s.T
+    sd_dn_s = np.sqrt(np.maximum(np.diag(cov_dn_s), 1e-300))
+    corr_dn = cov_dn_s / np.outer(sd_dn_s, sd_dn_s)
+    sd_dn = sd_dn_s * float(fit1["y_scale"])
     est_dn = C_dn @ fit1["beta"]
-    t_dn = est_dn / sd_dn
+    with np.errstate(divide="ignore", invalid="ignore"):
+        t_dn = np.where(sd_dn > 0.0, est_dn / sd_dn, np.nan)
     return {
         "var": dv,
         "comparisons": [f"{lv1[i]} - {lv1[0]}" for i in range(1, k1)],
@@ -1551,13 +1608,20 @@ def _anova_games_factor_step(
             if ni < 2 or nj < 2:
                 continue
             mi, mj = float(np.mean(yi)), float(np.mean(yj))
-            vi, vj = float(np.var(yi, ddof=1)), float(np.var(yj, ddof=1))
-            se_ij = math.sqrt(vi / ni + vj / nj)
+            si, sj = safe_std(yi, ddof=1), safe_std(yj, ddof=1)
+            sei = si / math.sqrt(ni) if math.isfinite(si) else float("nan")
+            sej = sj / math.sqrt(nj) if math.isfinite(sj) else float("nan")
+            se_ij = math.hypot(sei, sej) if (math.isfinite(sei) and math.isfinite(sej)) else float("nan")
             diff_ij = mi - mj
-            v_num = (vi / ni + vj / nj) ** 2
-            v_den = ((vi / ni) ** 2) / (ni - 1) + ((vj / nj) ** 2) / (nj - 1)
-            df_ij = v_num / v_den if v_den > 0.0 else float("nan")
-            t_ij = diff_ij / se_ij if se_ij > 0.0 else float("nan")
+            if math.isfinite(se_ij) and se_ij > 0.0:
+                a_r = sei / se_ij
+                b_r = sej / se_ij
+                v_den = (a_r**4) / (ni - 1) + (b_r**4) / (nj - 1)
+                df_ij = 1.0 / v_den if v_den > 0.0 else float("nan")
+                t_ij = diff_ij / se_ij
+            else:
+                df_ij = float("nan")
+                t_ij = float("nan")
             q_ij = abs(t_ij) * math.sqrt(2.0) if math.isfinite(t_ij) else float("nan")
             p_ij = (
                 float(stats.studentized_range.sf(q_ij, kg, df_ij))
@@ -2059,6 +2123,8 @@ def _run_anova_ancova(
             core["n_obs"],
             es_ci_lvl,
             compute_ci=opts.effectSizeEstimates and opts.effectSizeCi,
+            ss_res_s=core.get("ss_res_s"),
+            ms_res_s=core.get("ms_res_s"),
         )
         for idx, r in enumerate(enriched):
             row = {
