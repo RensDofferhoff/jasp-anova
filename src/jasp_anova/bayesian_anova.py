@@ -45,13 +45,7 @@ from ._common import (
 
 
 def _import_jaspbayes() -> Any:
-    try:
-        import jaspbayes_rs as jb  # type: ignore[import-not-found]
-    except ImportError as exc:
-        raise RuntimeError(
-            "jaspbayes_rs is required for Bayesian ANOVA / ANCOVA."
-        ) from exc
-    return jb
+    return jbayes.import_jaspbayes("Bayesian ANOVA / ANCOVA")
 
 
 class _BayesianAnovaBaseOptions(jasp.OptionsModel):

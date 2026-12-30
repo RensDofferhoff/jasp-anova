@@ -36,6 +36,7 @@ from ._common import (
     emit_anova_common_plots,
     eta_ci_from_es,
     factor_level_orders,
+    games_howell,
     kruskal_wallis_stat,
     mann_whitney_rank_biserial,
     orth_basis,
@@ -1559,46 +1560,21 @@ def _anova_games_factor_step(
     kg = len(lvls_g)
     if kg < 2:
         return None
-    g_rows: list[dict[str, Any]] = []
-    for i in range(kg):
-        for j in range(i + 1, kg):
-            yi = y_arr[g_arr == lvls_g[i]]
-            yj = y_arr[g_arr == lvls_g[j]]
-            ni, nj = len(yi), len(yj)
-            if ni < 2 or nj < 2:
-                continue
-            mi, mj = float(np.mean(yi)), float(np.mean(yj))
-            si, sj = safe_std(yi, ddof=1), safe_std(yj, ddof=1)
-            sei = si / math.sqrt(ni) if math.isfinite(si) else float("nan")
-            sej = sj / math.sqrt(nj) if math.isfinite(sj) else float("nan")
-            se_ij = math.hypot(sei, sej) if (math.isfinite(sei) and math.isfinite(sej)) else float("nan")
-            diff_ij = mi - mj
-            if math.isfinite(se_ij) and se_ij > 0.0:
-                a_r = sei / se_ij
-                b_r = sej / se_ij
-                v_den = (a_r**4) / (ni - 1) + (b_r**4) / (nj - 1)
-                df_ij = 1.0 / v_den if v_den > 0.0 else float("nan")
-                t_ij = diff_ij / se_ij
-            else:
-                df_ij = float("nan")
-                t_ij = float("nan")
-            q_ij = abs(t_ij) * math.sqrt(2.0) if math.isfinite(t_ij) else float("nan")
-            p_ij = (
-                float(stats.studentized_range.sf(q_ij, kg, df_ij))
-                if (math.isfinite(q_ij) and math.isfinite(df_ij))
-                else float("nan")
-            )
-            g_rows.append(
-                {
-                    "contrast_a": lvls_g[i],
-                    "contrast_b": lvls_g[j],
-                    "estimate": diff_ij,
-                    "se": se_ij,
-                    "df": df_ij,
-                    "t_ratio": t_ij,
-                    "p_tukey": p_ij,
-                }
-            )
+    groups = [y_arr[g_arr == lv] for lv in lvls_g]
+    gh = games_howell(groups, group_names=lvls_g)
+    g_rows = [
+        {
+            "contrast_a": c.group1,
+            "contrast_b": c.group2,
+            "estimate": c.diff,
+            "se": c.se,
+            "df": c.df,
+            "t_ratio": c.t_stat,
+            "p_tukey": c.pvalue,
+        }
+        for c in gh.comparisons
+        if math.isfinite(c.diff)
+    ]
     if not g_rows:
         return None
     return {"var": gv, "kg": kg, "rows": g_rows}

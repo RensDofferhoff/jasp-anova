@@ -20,6 +20,7 @@ from ._common import (
     clean_slug,
     coerce_model_terms,
     default_model_terms,
+    multivariate_shapiro,
     orth_basis,
     sanitize_row,
     term_display_str,
@@ -353,34 +354,8 @@ def _manova_shapiro_step(
     )
     n, n_resp = Y.shape
     if 12 <= n <= 5000 and n > n_resp:
-        Yc = Y - np.mean(Y, axis=0, keepdims=True)
-        # Uniform scalar scaling preserves the exact eigenbasis of S while avoiding overflow/underflow.
-        # If column scales differ by > 1e6 (e.g. contExpon vs contOutlier), standardize columns so S is invertible.
-        col_sc = np.max(np.abs(Yc), axis=0)
-        nz_sc = col_sc[col_sc > 0.0]
-        if nz_sc.size == n_resp:
-            ratio = float(np.max(nz_sc) / np.min(nz_sc))
-            if ratio > 1e6:
-                Ys = Yc / col_sc[None, :]
-            else:
-                Ys = Yc / float(np.max(nz_sc))
-        else:
-            Ys = Yc
-        S = np.cov(Ys, rowvar=False, ddof=1)
-        eigvals, eigvecs = np.linalg.eigh(S)
-        if np.all(eigvals > 1e-12):
-            S_inv_half = eigvecs @ np.diag(1.0 / np.sqrt(eigvals)) @ eigvecs.T
-            Z = Ys @ S_inv_half
-            ws = [float(stats.shapiro(Z[:, j]).statistic) for j in range(n_resp)]
-            w_star = float(np.mean(ws))
-            ln_n = math.log(float(n))
-            w1 = math.log(max(1.0 - w_star, 1e-16))
-            m_val = -1.5861 - 0.31082 * ln_n - 0.083751 * (ln_n**2) + 0.0038915 * (ln_n**3)
-            s_val = math.exp(-0.4803 - 0.082676 * ln_n + 0.0030302 * (ln_n**2))
-            s2 = s_val * s_val
-            sigma2 = math.log((float(n_resp) - 1.0 + math.exp(s2)) / float(n_resp))
-            mu1 = m_val + 0.5 * s2 - 0.5 * sigma2
-            p_sh = float(stats.norm.sf(w1, loc=mu1, scale=math.sqrt(sigma2)))
+        w_star, p_sh = multivariate_shapiro(Y)
+        if math.isfinite(w_star) and math.isfinite(p_sh):
             return {"w": w_star, "p": p_sh, "note": None}
         return {
             "w": float("nan"),

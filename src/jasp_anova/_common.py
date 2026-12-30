@@ -15,6 +15,22 @@ from scipy import optimize, special, stats
 
 import jasp
 import jasp_graphs as jg
+from jasp_stats import (
+    bca_ci_from_samples,
+    build_contrast_matrix,
+    build_design_matrix as _build_design_matrix_np,
+    dunnett_two_sided_p_and_crit,
+    games_howell,
+    helmert_contrast_matrix,
+    levene_test,
+    mann_whitney_rank_biserial,
+    multivariate_shapiro,
+    p_adjust,
+    poly_contrast_matrix,
+    safe_std,
+    safe_var,
+    sum_contrast_matrix,
+)
 
 INTERACTION_SEP = " ✻ "
 
@@ -268,102 +284,8 @@ def sanitize_row(row: dict[str, Any]) -> dict[str, Any]:
 
 
 # ── Linear Model Contrast Matrices & QR Projection Helpers ───────────────────
-
-
-def sum_contrast_matrix(n_levels: int) -> np.ndarray:
-    """R `contr.sum(n_levels)` matrix of shape (n_levels, n_levels - 1)."""
-    if n_levels < 2:
-        return np.zeros((n_levels, 0), dtype=np.float64)
-    mat = np.zeros((n_levels, n_levels - 1), dtype=np.float64)
-    for i in range(n_levels - 1):
-        mat[i, i] = 1.0
-    mat[n_levels - 1, :] = -1.0
-    return mat
-
-
-def helmert_contrast_matrix(n_levels: int) -> np.ndarray:
-    """Unnormalized R `contr.helmert(n_levels)` of shape (n_levels, n_levels - 1)."""
-    if n_levels < 2:
-        return np.zeros((n_levels, 0), dtype=np.float64)
-    mat = np.zeros((n_levels, n_levels - 1), dtype=np.float64)
-    for j in range(n_levels - 1):
-        mat[: j + 1, j] = -1.0
-        mat[j + 1, j] = float(j + 1)
-    return mat
-
-
-def poly_contrast_matrix(n_levels: int) -> np.ndarray:
-    """Orthogonal polynomial contrast matrix matching R `contr.poly(n_levels)`."""
-    if n_levels < 2:
-        return np.zeros((n_levels, 0), dtype=np.float64)
-    x = np.arange(1, n_levels + 1, dtype=np.float64)
-    x = x - np.mean(x)
-    V = np.column_stack([x**d for d in range(n_levels)])
-    Q, _ = np.linalg.qr(V)
-    # Orient signs so first non-zero/slope entries match R contr.poly
-    cols: list[np.ndarray] = []
-    for d in range(1, n_levels):
-        v = Q[:, d].copy()
-        # Standard R contr.poly has positive last element for odd/even degrees
-        if v[-1] < 0:
-            v = -v
-        cols.append(v)
-    return np.column_stack(cols)
-
-
-def build_contrast_matrix(
-    levels: list[str], contrast_type: str
-) -> tuple[np.ndarray, list[str]] | None:
-    """Build contrast weight matrix (k x (k-1)) and labels matching Classic JASP."""
-    k = len(levels)
-    if k < 2:
-        return None
-    if contrast_type == "deviation":
-        mat = np.full((k, k - 1), -1.0 / k, dtype=np.float64)
-        for i in range(1, k):
-            mat[i, i - 1] = (k - 1.0) / k
-        grand_lbl = ", ".join(levels)
-        names = [f"{lv} - {grand_lbl}" for lv in levels[1:]]
-    elif contrast_type == "simple":
-        mat = np.zeros((k, k - 1), dtype=np.float64)
-        for i in range(k - 1):
-            mat[0, i] = -1.0
-            mat[i + 1, i] = 1.0
-        names = [f"{lv} - {levels[0]}" for lv in levels[1:]]
-    elif contrast_type == "Helmert":
-        h = helmert_contrast_matrix(k)
-        h = h / np.max(np.abs(h), axis=0, keepdims=True)
-        mat = np.flip(h).copy()
-        names = [f"{levels[i]} - {', '.join(levels[i + 1:])}" for i in range(k - 1)]
-    elif contrast_type == "repeated":
-        mat = np.zeros((k, k - 1), dtype=np.float64)
-        for i in range(k - 1):
-            mat[i, i] = 1.0
-            mat[i + 1, i] = -1.0
-        names = [f"{levels[i]} - {levels[i + 1]}" for i in range(k - 1)]
-    elif contrast_type == "difference":
-        h = helmert_contrast_matrix(k)
-        mat = h / np.max(np.abs(h), axis=0, keepdims=True)
-        names = [f"{levels[i + 1]} - {', '.join(levels[: i + 1])}" for i in range(k - 1)]
-    elif contrast_type == "polynomial":
-        mat = poly_contrast_matrix(k)
-        poly_names = [
-            "linear",
-            "quadratic",
-            "cubic",
-            "quartic",
-            "quintic",
-            "sextic",
-            "septic",
-            "octic",
-        ]
-        names = [
-            poly_names[i] if i < len(poly_names) else f"degree {i + 1} polynomial"
-            for i in range(mat.shape[1])
-        ]
-    else:
-        return None
-    return mat, names
+# `sum_contrast_matrix`, `helmert_contrast_matrix`, `poly_contrast_matrix`, and
+# `build_contrast_matrix` are re-exported directly from `jasp_stats`.
 
 
 def factor_level_orders(df: pl.DataFrame, factor_cols: list[str]) -> dict[str, list[str]]:
@@ -372,50 +294,6 @@ def factor_level_orders(df: pl.DataFrame, factor_cols: list[str]) -> dict[str, l
         f: jasp.factor_levels(df.get_column(f))
         for f in factor_cols
     }
-
-
-def encode_term_columns(
-    n_rows: int,
-    factor_codes: dict[str, np.ndarray],
-    factor_levels: dict[str, list[str]],
-    covariate_vecs: dict[str, np.ndarray],
-    term: list[str],
-    *,
-    present_terms_canon: set[str] | None = None,
-) -> np.ndarray:
-    """Build design-matrix columns for a single model term using R `contr.sum` hierarchy rules."""
-    comp_mats: list[np.ndarray] = []
-    fac_in_term = [c for c in term if c in factor_codes]
-    for comp in term:
-        if comp in covariate_vecs:
-            comp_mats.append(covariate_vecs[comp][:, None])
-        elif comp in factor_codes:
-            lvls = factor_levels[comp]
-            k = len(lvls)
-            codes = factor_codes[comp]
-            # Use full indicator encoding for `comp` only when its marginal lower-order
-            # term (dropping `comp` from the factor subset of `term`) is absent.
-            use_sum = True
-            if present_terms_canon is not None and len(fac_in_term) > 1:
-                other_facs = [f for f in fac_in_term if f != comp]
-                if term_key_canon(other_facs) not in present_terms_canon:
-                    use_sum = False
-            if use_sum:
-                cmat = sum_contrast_matrix(k)
-                comp_mats.append(cmat[codes])
-            else:
-                comp_mats.append(np.eye(k, dtype=np.float64)[codes])
-
-    if not comp_mats:
-        return np.zeros((n_rows, 0), dtype=np.float64)
-
-    cur = comp_mats[0]
-    for nxt in comp_mats[1:]:
-        # Column-wise Khatri-Rao product preserving R interaction column order
-        cur = np.column_stack(
-            [cur[:, i] * nxt[:, j] for j in range(nxt.shape[1]) for i in range(cur.shape[1])]
-        )
-    return cur
 
 
 def build_design_matrix(
@@ -431,82 +309,30 @@ def build_design_matrix(
     n = df.height
     if factor_levels is None:
         factor_levels = factor_level_orders(df, factor_cols)
-
-    factor_codes: dict[str, np.ndarray] = {}
-    for f in factor_cols:
-        s = df.get_column(f).cast(pl.String)
-        factor_codes[f] = (
-            s.cast(pl.Enum(factor_levels[f]))
-            .to_physical()
-            .cast(pl.Int64)
-            .to_numpy()
+    if not term_comps:
+        X = (
+            np.ones((n, 1), dtype=np.float64)
+            if include_intercept
+            else np.zeros((n, 0), dtype=np.float64)
         )
+        return X, [], factor_levels
 
-    cov_vecs: dict[str, np.ndarray] = {
-        c: np.asarray(df.get_column(c).cast(pl.Float64).to_numpy(), dtype=np.float64)
-        for c in cov_cols
+    data_dict: dict[str, np.ndarray] = {
+        f: df.get_column(f).cast(pl.String).to_numpy()
+        for f in factor_cols
     }
+    for c in cov_cols:
+        data_dict[c] = np.asarray(df.get_column(c).cast(pl.Float64).to_numpy(), dtype=np.float64)
 
-    present_canon = {term_key_canon(t) for t in term_comps}
-    cols: list[np.ndarray] = []
-    term_col_indices: list[list[int]] = []
-    col_cursor = 0
-
-    if include_intercept:
-        cols.append(np.ones((n, 1), dtype=np.float64))
-        col_cursor = 1
-
-    for t in term_comps:
-        mat = encode_term_columns(
-            n,
-            factor_codes,
-            factor_levels,
-            cov_vecs,
-            t,
-            present_terms_canon=present_canon,
-        )
-        w = mat.shape[1]
-        idxs = list(range(col_cursor, col_cursor + w))
-        term_col_indices.append(idxs)
-        if w > 0:
-            cols.append(mat)
-            col_cursor += w
-
-    X = np.hstack(cols) if cols else np.zeros((n, 0), dtype=np.float64)
-    return X, term_col_indices, factor_levels
-
-
-def safe_std(arr: np.ndarray, *, ddof: int = 1) -> float:
-    """Scale-invariant standard deviation avoiding overflow on 1e200 and underflow on 1e-200."""
-    a = np.asarray(arr, dtype=np.float64)
-    n = len(a)
-    if n <= ddof or not bool(np.all(np.isfinite(a))):
-        return float("nan")
-    if bool(np.all(a == a[0])):
-        return 0.0
-    mu = float(np.mean(a))
-    if not math.isfinite(mu):
-        s_abs = float(np.max(np.abs(a)))
-        if s_abs == 0.0 or not math.isfinite(s_abs):
-            return float("nan")
-        mu = float(np.mean(a / s_abs)) * s_abs
-    d = a - mu
-    scale = float(np.max(np.abs(d)))
-    if scale == 0.0:
-        return 0.0
-    if not math.isfinite(scale):
-        return float("nan")
-    ds = d / scale
-    return float(scale * math.sqrt(float(np.dot(ds, ds)) / float(n - ddof)))
-
-
-def safe_var(arr: np.ndarray, *, ddof: int = 1) -> float:
-    """Scale-safe sample variance."""
-    sd = safe_std(arr, ddof=ddof)
-    if not math.isfinite(sd):
-        return float("nan")
-    with np.errstate(over="ignore"):
-        return float(np.float64(sd) ** 2)
+    dm = _build_design_matrix_np(
+        data_dict,
+        term_comps,
+        factors=factor_cols,
+        factor_levels=factor_levels,
+        contrast="sum",
+        intercept=include_intercept,
+    )
+    return dm.X, dm.term_col_indices, factor_levels
 
 
 def orth_basis(X: np.ndarray, tol: float = 1e-10) -> np.ndarray:
@@ -608,125 +434,16 @@ def partial_omega_ci_from_f(
     return eta_ci_from_es(p_omg, df1, df2, ci_level=ci_level)
 
 
-def dunnett_two_sided_p_and_crit(
-    t_vals: np.ndarray,
-    corr_mat: np.ndarray,
-    df: float,
-    ci_level: float = 0.95,
-) -> tuple[np.ndarray, float]:
-    """Deterministic two-sided Dunnett p-values and simultaneous CI critical value."""
-    m = int(len(t_vals))
-    if m <= 0 or not math.isfinite(df) or df <= 0.0:
-        return np.full(m, float("nan")), float("nan")
-    if m == 1:
-        p = 2.0 * float(stats.t.sf(abs(float(t_vals[0])), df=df))
-        crit = float(stats.t.ppf(0.5 + 0.5 * ci_level, df=df))
-        return np.array([p], dtype=np.float64), crit
-
-    # Extract best rank-1 factor approximation R ~ diag(1 - lambda^2) + lambda * lambda^T
-    # (exact when comparisons share one common control variance!)
-    vals, vecs = np.linalg.eigh(corr_mat)
-    top_val = max(float(vals[-1]) - 1.0, 0.0)
-    lam_raw = np.abs(vecs[:, -1]) * math.sqrt(max(float(vals[-1]), 0.0))
-    # Solve R_ij = lam_i * lam_j off-diagonal via geometric mean of off-diags when positive
-    off_prod = np.maximum(corr_mat, 0.0)
-    if m >= 2:
-        # Rank-1 log least squares on upper triangle off-diagonals
-        rows_a: list[np.ndarray] = []
-        rhs_b: list[float] = []
-        for i in range(m):
-            for j in range(i + 1, m):
-                r_ij = float(off_prod[i, j])
-                if r_ij > 1e-8:
-                    row = np.zeros(m, dtype=np.float64)
-                    row[i] = 1.0
-                    row[j] = 1.0
-                    rows_a.append(row)
-                    rhs_b.append(math.log(min(r_ij, 0.9999)))
-        if rows_a and m >= 3:
-            A = np.vstack(rows_a)
-            sol, *_ = np.linalg.lstsq(A, np.array(rhs_b), rcond=None)
-            lam = np.clip(np.exp(sol), 0.0, 0.999)
-        else:
-            r01 = max(float(off_prod[0, 1]), 0.0)
-            lam = np.full(m, math.sqrt(min(r01, 0.999)), dtype=np.float64)
-    else:
-        lam = np.clip(lam_raw, 0.0, 0.999)
-    denom = np.sqrt(np.maximum(1.0 - lam * lam, 1e-8))
-
-    # 2D Gauss-Legendre quadrature over (z0 in [-8, 8], u in [0, 1] -> chi via chi_df)
-    gh_x, gh_w = np.polynomial.hermite.hermgauss(32)
-    z0_grid = gh_x * math.sqrt(2.0)  # z0 ~ N(0, 1)
-    z0_w = gh_w / math.sqrt(math.pi)
-
-    # Integrate s = sqrt(chi2_df / df) via Gauss-Legendre over quantile q in (0, 1)
-    gl_x, gl_w = np.polynomial.legendre.leggauss(32)
-    q_grid = 0.5 * (gl_x + 1.0)
-    q_w = 0.5 * gl_w
-    s_grid = np.sqrt(stats.chi2.ppf(np.clip(q_grid, 1e-12, 1.0 - 1e-12), df=df) / df)
-
-    def _cdf_equicord(c: float) -> float:
-        if not math.isfinite(c) or c <= 0.0:
-            return 0.0
-        if c > 50.0:
-            return 1.0
-        # Shape: (n_s, n_z0, m)
-        cs = (c * s_grid)[:, None, None]
-        lz = (lam[None, None, :] * z0_grid[None, :, None])
-        hi = (cs + lz) / denom[None, None, :]
-        lo = (-cs + lz) / denom[None, None, :]
-        prob_z = np.prod(special.ndtr(hi) - special.ndtr(lo), axis=2)  # (n_s, n_z0)
-        inner = prob_z @ z0_w
-        return float(np.dot(q_w, inner))
-
-    p_vals = np.array(
-        [max(0.0, min(1.0, 1.0 - _cdf_equicord(abs(float(tv))))) for tv in t_vals],
-        dtype=np.float64,
-    )
-    crit = float(
-        optimize.brentq(
-            lambda c: _cdf_equicord(c) - ci_level,
-            0.0,
-            max(15.0, float(stats.t.ppf(1.0 - (1.0 - ci_level) / (2.0 * m), df=df)) * 1.5),
-            xtol=1e-7,
-        )
-    )
-    return p_vals, crit
-
-
 def adjust_pvalues(p_raw: np.ndarray, method: str) -> np.ndarray:
     """Multiple-testing p-value adjustment matching R `stats::p.adjust` / `emmeans`."""
     p = np.asarray(p_raw, dtype=np.float64)
     m = len(p)
     if m == 0:
         return p.copy()
-    if method == "bonferroni":
-        return np.minimum(p * m, 1.0)
     if method == "sidak":
         return 1.0 - np.power(np.maximum(1.0 - np.minimum(p, 1.0), 0.0), m)
-    if method == "holm":
-        order = np.argsort(p, kind="mergesort")
-        adj_sorted = np.empty(m, dtype=np.float64)
-        running_max = 0.0
-        for rank_idx, orig_idx in enumerate(order):
-            val = min((m - rank_idx) * p[orig_idx], 1.0)
-            running_max = max(running_max, val)
-            adj_sorted[rank_idx] = running_max
-        out = np.empty(m, dtype=np.float64)
-        out[order] = adj_sorted
-        return out
-    if method == "fdr":
-        order = np.argsort(p, kind="mergesort")
-        adj_sorted = np.empty(m, dtype=np.float64)
-        running_min = 1.0
-        for rank_idx in range(m - 1, -1, -1):
-            orig_idx = order[rank_idx]
-            val = min((m / float(rank_idx + 1)) * p[orig_idx], 1.0)
-            running_min = min(running_min, val)
-            adj_sorted[rank_idx] = running_min
-        out = np.empty(m, dtype=np.float64)
-        out[order] = adj_sorted
-        return out
+    if method in ("bonferroni", "holm", "fdr", "BH", "BY", "hochberg", "hommel", "none"):
+        return p_adjust(p, method=method)
     return p.copy()
 
 
@@ -1314,70 +1031,15 @@ def bca_ci_summary(
     jack_vals: np.ndarray | None = None,
     conf: float = 0.95,
 ) -> tuple[float, float, float, float, float]:
-    """Return `(boot_med, bias, boot_se, bca_lo, bca_hi)` matching `boot::boot.ci(..., type='bca')`.
-
-    Note: `bias = mean(boot_vals) - theta_hat` matches `summary(boot)$bootBias` and
-    `boot_med = median(boot_vals)` matches `summary(boot)$bootMed`.
-    """
-    valid = boot_vals[np.isfinite(boot_vals)]
-    if len(valid) < 2 or not math.isfinite(theta_hat):
-        return (float("nan"),) * 5
-
-    boot_med = float(np.median(valid))
-    boot_mean = float(np.mean(valid))
-    bias = boot_mean - float(theta_hat)
-    boot_se = safe_std(valid, ddof=1)
-
-    alpha = (1.0 - float(conf)) / 2.0
-    alphas = (alpha, 1.0 - alpha)
-
-    if np.all(valid == valid[0]):
-        return boot_med, bias, 0.0, float(valid[0]), float(valid[0])
-
-    # Bias-correction z0 via exact proportion strictly below theta_hat
-    prop_lt = float(np.mean(valid < theta_hat))
-    if prop_lt <= 0.0 or prop_lt >= 1.0:
-        lo_p, hi_p = np.quantile(valid, alphas)
-        return boot_med, bias, boot_se, float(lo_p), float(hi_p)
-    z0 = float(stats.norm.ppf(prop_lt))
-
-    # Empirical jackknife acceleration a
-    acc = 0.0
-    if jack_vals is not None:
-        jv = jack_vals[np.isfinite(jack_vals)]
-        if len(jv) >= 2:
-            diff = float(np.mean(jv)) - jv
-            denom = 6.0 * (float(np.sum(diff ** 2)) ** 1.5)
-            if denom > 0.0:
-                acc = float(np.sum(diff ** 3)) / denom
-
-    adj_alphas: list[float] = []
-    for q in alphas:
-        zq = float(stats.norm.ppf(q))
-        denom_q = 1.0 - acc * (z0 + zq)
-        if abs(denom_q) < 1e-12:
-            adj_alphas.append(q)
-        else:
-            adj_alphas.append(float(stats.norm.cdf(z0 + (z0 + zq) / denom_q)))
-
-    # Clip within valid quantile boundaries matching boot:::norm.inter
-    r = len(valid)
-    t_sorted = np.sort(valid)
-    bounds: list[float] = []
-    for aq in adj_alphas:
-        rk = (r + 1) * aq
-        if rk <= 1.0:
-            bounds.append(float(t_sorted[0]))
-        elif rk >= float(r):
-            bounds.append(float(t_sorted[-1]))
-        else:
-            k_idx = int(math.floor(rk))
-            frac = stats.norm.ppf(aq) - stats.norm.ppf(k_idx / (r + 1.0))
-            span = stats.norm.ppf((k_idx + 1.0) / (r + 1.0)) - stats.norm.ppf(k_idx / (r + 1.0))
-            w = frac / span if abs(span) > 1e-12 else (rk - k_idx)
-            bounds.append(float(t_sorted[k_idx - 1] + w * (t_sorted[k_idx] - t_sorted[k_idx - 1])))
-
-    return boot_med, bias, boot_se, bounds[0], bounds[1]
+    """Return `(boot_med, bias, boot_se, bca_lo, bca_hi)` matching `boot::boot.ci(..., type='bca')`."""
+    res = bca_ci_from_samples(
+        theta_hat,
+        boot_vals,
+        jack_vals,
+        ci_level=float(conf),
+        method="bca",
+    )
+    return res.median, res.bias, res.se, res.ci_lower, res.ci_upper
 
 
 def kruskal_wallis_stat(y: np.ndarray, g_codes: np.ndarray, k: int) -> tuple[float, float, float]:
@@ -1440,16 +1102,6 @@ def kruskal_effect_size_boot_ci(
     epsi_ci = (float(np.quantile(ev, q_lo)), float(np.quantile(ev, q_hi))) if len(ev) > 0 else (float("nan"), float("nan"))
     eta_ci = (float(np.quantile(tv, q_lo)), float(np.quantile(tv, q_hi))) if len(tv) > 0 else (float("nan"), float("nan"))
     return epsi_ci, eta_ci
-
-
-def mann_whitney_rank_biserial(a: np.ndarray, b: np.ndarray) -> float:
-    """Rank-biserial correlation `r_rb = 2*U / (n_a * n_b) - 1`, positive when `a > b`."""
-    na = len(a)
-    nb = len(b)
-    if na == 0 or nb == 0:
-        return float("nan")
-    u_stat, _ = stats.mannwhitneyu(a, b, alternative="two-sided", method="asymptotic")
-    return float((2.0 * float(u_stat)) / (float(na) * float(nb)) - 1.0)
 
 
 def qq_plot_with_cri(

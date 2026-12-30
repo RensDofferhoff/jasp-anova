@@ -37,6 +37,7 @@ from ._common import (
     emit_anova_common_plots,
     factor_level_orders,
     helmert_contrast_matrix,
+    levene_test,
     orth_basis,
     parse_custom_contrasts,
     partial_eta_ci_from_f,
@@ -691,27 +692,19 @@ def _rm_levene_step(
         include_intercept=True,
     )
     Q_lv = orth_basis(X_lv)
+    cell_arr = cell_keys.to_numpy()
+    unique_cells = list(dict.fromkeys(cell_arr.tolist()))
+    k_c = len(unique_cells)
+    if k_c < 2 or n <= k_c:
+        return []
+    cell_masks = [cell_arr == lv for lv in unique_cells]
     for c in rm_cells:
         yc = np.asarray(wide_df.get_column(c).cast(pl.Float64).to_numpy(), dtype=np.float64)
         res_c = yc - Q_lv @ (Q_lv.T @ yc)
-        abs_raw = np.abs(res_c)
-        r_sc = float(np.max(abs_raw)) if abs_raw.size else 0.0
-        abs_r = abs_raw / r_sc if (math.isfinite(r_sc) and r_sc > 0.0) else abs_raw
-        lv_df = pl.DataFrame({"__y": abs_r, "__cell": cell_keys})
-        agg = lv_df.group_by("__cell", maintain_order=False).agg(
-            n=pl.len(), mean=pl.col("__y").mean(), ss=((pl.col("__y") - pl.col("__y").mean()) ** 2).sum()
-        )
-        k_c = agg.height
-        if k_c >= 2 and n > k_c:
-            grand = float(np.mean(abs_r))
-            ss_b_l = float(
-                sum(float(r["n"]) * (float(r["mean"]) - grand) ** 2 for r in agg.iter_rows(named=True))
-            )
-            ss_w_l = float(sum(float(r["ss"]) for r in agg.iter_rows(named=True)))
-            d1, d2 = k_c - 1, n - k_c
-            fl = (ss_b_l / float(d1)) / (ss_w_l / float(d2)) if ss_w_l > 0.0 else float("nan")
-            plv = float(stats.f.sf(fl, d1, d2)) if math.isfinite(fl) else float("nan")
-            levene_rows.append({"cell": c, "f_val": fl, "df1": d1, "df2": d2, "p": plv})
+        lv = levene_test([res_c[m] for m in cell_masks], center="mean")
+        fl = lv.statistic if math.isfinite(lv.statistic) else float("nan")
+        plv = lv.pvalue if math.isfinite(fl) else float("nan")
+        levene_rows.append({"cell": c, "f_val": fl, "df1": int(lv.df1), "df2": int(lv.df2), "p": plv})
     return levene_rows
 
 

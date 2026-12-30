@@ -489,43 +489,24 @@ def _recompute_posteriors_and_effects(
     else:
         priors = [float(m.prior_prob) for m in models]
 
-    raw_log_priors = [math.log(p) if p > 0.0 else -math.inf for p in priors]
-    lse_pr = _logsumexp(raw_log_priors)
-    log_priors = (
-        [lp - lse_pr for lp in raw_log_priors]
-        if math.isfinite(lse_pr)
-        else [-math.log(m_count)] * m_count
-    )
-
     log_bfs = [float(m.log_bf10) for m in models]
-    log_unnorm = [
-        lp + lb if (math.isfinite(lp) and math.isfinite(lb)) else -math.inf
-        for lp, lb in zip(log_priors, log_bfs)
-    ]
-    lse_po = _logsumexp(log_unnorm)
-    if math.isfinite(lse_po):
-        log_posts = [lu - lse_po for lu in log_unnorm]
-    else:
-        log_posts = [float("nan")] * m_count
+    mp = jbayes.compute_model_posteriors(log_bfs, priors)
+    log_priors = [float(v) for v in mp.log_prior_probs]
+    log_posts = [float(v) for v in mp.log_post_probs]
+    lse_po_finite = any(math.isfinite(lp) for lp in log_posts)
 
     updated: list[AnovaModelRow] = []
     for i, m in enumerate(models):
-        pr = _safe_exp(log_priors[i])
-        po = _safe_exp(log_posts[i])
-        if math.isfinite(log_posts[i]) and 0.0 < pr < 1.0:
-            log_po_other = _logsumexp([log_posts[j] for j in range(m_count) if j != i])
-            log_pr_other = _logsumexp([log_priors[j] for j in range(m_count) if j != i])
-            if math.isfinite(log_pr_other):
-                if math.isfinite(log_po_other):
-                    bf_m = _safe_exp((log_posts[i] - log_po_other) - (log_priors[i] - log_pr_other))
-                else:
-                    bf_m = float("inf")
-            else:
-                bf_m = float("nan")
-        elif log_posts[i] == -math.inf and 0.0 < pr < 1.0 and math.isfinite(lse_po):
+        pr = float(mp.prior_probs[i])
+        po = float(mp.post_probs[i])
+        bf_m = float(mp.bf_m[i])
+        if (
+            not math.isfinite(bf_m)
+            and log_posts[i] == -math.inf
+            and 0.0 < pr < 1.0
+            and lse_po_finite
+        ):
             bf_m = 0.0
-        else:
-            bf_m = float("nan")
         updated.append(
             m.model_copy(
                 update={
