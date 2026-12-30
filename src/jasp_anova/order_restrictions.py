@@ -20,7 +20,7 @@ from scipy import optimize, stats
 
 import jasp
 
-from ._common import make_footnotes, sanitize_row
+from ._common import sanitize_row
 
 
 def grid_product(seqs: Sequence[Sequence[str]]) -> list[tuple[str, ...]]:
@@ -1978,7 +1978,7 @@ def emit_order_restrictions_report(
             "Order Restricted Model Comparison",
             columns=cols,
             rows=[sanitize_row({k: r.get(k) for k in ckeys}) for r in comp_rows],
-            footnotes=make_footnotes(notes, "fn_or_mc"),
+            footnotes=notes,
         )
 
     ratio_mat = res.get("ratio_mat", [])
@@ -2025,7 +2025,7 @@ def emit_order_restrictions_report(
             "Coefficients Comparison",
             columns=cc_cols,
             rows=cc_rows,
-            footnotes=make_footnotes(notes, "fn_or_cc"),
+            footnotes=notes,
         )
 
     ci_pct = int(round(bootstrap_ci_level * 100))
@@ -2076,7 +2076,7 @@ def emit_order_restrictions_report(
                 f"Coefficients \u2014 {m_name}",
                 columns=c_cols,
                 rows=[sanitize_row({k: r.get(k) for k in ck_m}) for r in c_rows],
-                footnotes=make_footnotes(c_notes, f"fn_or_c_{m_slug}"),
+                footnotes=c_notes,
             )
 
         if fm.get("want_iht") and fm.get("iht_rows"):
@@ -2125,5 +2125,5 @@ def emit_order_restrictions_report(
                     f"Marginal Means \u2014 {m_name} ({' * '.join(tvars)})",
                     columns=mm_cols,
                     rows=rows_m,
-                    footnotes=make_footnotes(mm_notes, f"fn_or_mm_{m_slug}_{v_slug}"),
+                    footnotes=mm_notes,
                 )

@@ -9,7 +9,7 @@ from typing import Any, Literal
 import altair as alt
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, Field, field_validator
 from scipy import stats
 
 import jasp
@@ -17,91 +17,34 @@ import jasp_bayes as jbayes
 import jasp_graphs as jg
 
 from ._common import (
+    INTERACTION_SEP,
+    CustomPriorItem,
+    RMFactorSpec,
+    TermSpec as ModelTermSpec,
+    coerce_custom_prior_spec,
+    coerce_model_terms,
+    coerce_rm_cells,
+    coerce_rm_factors,
+    coerce_term_list,
+    normalize_model_prior,
     qq_plot_with_cri,
     select_bma_models,
     weighted_empirical_quantiles,
 )
 
 SUBJECT_COL = "subject"
-INTERACTION_SEP = " ✻ "
 
 
 def _import_jaspbayes() -> Any:
     return jbayes.import_jaspbayes("Bayesian Repeated Measures ANOVA")
 
 
-def _unwrap_qml(val: Any) -> Any:
-    """Unwrap JASP QML variable/list payloads like `{'value': ..., 'types': ...}`."""
-    if isinstance(val, dict) and "value" in val and (
-        "types" in val or "optionKey" in val
-    ):
-        return val["value"]
-    return val
-
-
-def _coerce_str_list(val: Any) -> list[str]:
-    v = _unwrap_qml(val)
-    if v is None:
-        return []
-    if isinstance(v, str):
-        return [v] if v else []
-    if isinstance(v, list):
-        out: list[str] = []
-        for item in v:
-            u = _unwrap_qml(item)
-            if isinstance(u, str) and u:
-                out.append(u)
-        return out
-    return []
-
-
-def _coerce_single_str(val: Any) -> str:
-    v = _unwrap_qml(val)
-    if v is None:
-        return ""
-    if isinstance(v, list):
-        return str(v[0]) if v else ""
-    return str(v)
-
-
-def _normalize_ci_level(val: Any) -> Any:
-    if isinstance(val, (int, float)) and 1.0 < float(val) < 100.0:
-        return float(val) / 100.0
-    return val
-
-
-def _coerce_components(raw: Any) -> list[str]:
-    if isinstance(raw, str):
-        return [raw] if raw else []
-    if isinstance(raw, list):
-        return [str(x) for x in raw if x]
-    return []
-
-
-class RMFactorSpec(BaseModel):
-    name: str
-    levels: list[str]
-
-
-class ModelTermSpec(BaseModel):
-    components: list[str]
-    isNuisance: bool = False
-
-
-class CustomPriorItem(BaseModel):
-    components: list[str]
-    inclusionProbability: float = 0.5
-    scaleFixedEffects: float = 0.5
-
-
-class BayesianRMAnovaOptions(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
+class BayesianRMAnovaOptions(jasp.OptionsModel):
     # Design specification
     repeatedMeasuresFactors: list[RMFactorSpec] = Field(default_factory=list)
     repeatedMeasuresCells: list[str] = Field(default_factory=list)
-    betweenSubjectFactors: list[str] = jasp.Vars(min_levels=2)
-    covariates: list[str] = jasp.Vars(min_numeric_levels=2)
+    betweenSubjectFactors: jasp.QmlVars = jasp.Vars(min_levels=2)
+    covariates: jasp.QmlVars = jasp.Vars(min_numeric_levels=2)
 
     # Model terms
     modelTerms: list[ModelTermSpec] = Field(default_factory=list)
@@ -110,203 +53,113 @@ class BayesianRMAnovaOptions(BaseModel):
     bayesFactorOrder: Literal["bestModelTop", "nullModelTop"] = "bestModelTop"
     bayesFactorType: jg.BFType = "BF10"
     modelsShown: Literal["limited", "unlimited"] = "limited"
-    numModelsShown: int = Field(default=10, ge=1)
+    numModelsShown: jasp.QmlInt = Field(default=10, ge=1)
 
-    effects: bool = False
+    effects: jasp.QmlBool = False
     effectsType: Literal["allModels", "matchedModels"] = "allModels"
-    posteriorEstimates: bool = False
-    credibleInterval: float = Field(default=0.95, gt=0.0, lt=1.0)
-    criTable: bool = False
-    descriptives: bool = False
+    posteriorEstimates: jasp.QmlBool = False
+    credibleInterval: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    criTable: jasp.QmlBool = False
+    descriptives: jasp.QmlBool = False
 
     # Model-averaged plots
-    modelAveragedPosteriorPlot: bool = False
+    modelAveragedPosteriorPlot: jasp.QmlBool = False
     groupPosterior: Literal["grouped", "individual"] = "grouped"
-    qqPlot: bool = False
-    rsqPlot: bool = False
+    qqPlot: jasp.QmlBool = False
+    rsqPlot: jasp.QmlBool = False
 
     # Single model inference
     singleModelTerms: list[list[str]] = Field(default_factory=list)
-    singleModelEstimates: bool = False
-    singleModelCriTable: bool = False
-    singleModelPosteriorPlot: bool = False
+    singleModelEstimates: jasp.QmlBool = False
+    singleModelCriTable: jasp.QmlBool = False
+    singleModelPosteriorPlot: jasp.QmlBool = False
     singleModelGroupPosterior: Literal["grouped", "individual"] = "grouped"
-    singleModelQqPlot: bool = False
-    singleModelRsqPlot: bool = False
+    singleModelQqPlot: jasp.QmlBool = False
+    singleModelRsqPlot: jasp.QmlBool = False
 
     # Post hoc tests
-    postHocTerms: list[str] = Field(default_factory=list)
-    postHocNullControl: bool = True
+    postHocTerms: jasp.QmlVars = Field(default_factory=list)
+    postHocNullControl: jasp.QmlBool = True
 
     # Descriptives plots
-    descriptivePlotHorizontalAxis: str = ""
-    descriptivePlotSeparateLines: str = ""
-    descriptivePlotSeparatePlot: str = ""
-    descriptivePlotCi: bool = True
-    descriptivePlotCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
-    descriptivePlotYAxisLabel: str = ""
+    descriptivePlotHorizontalAxis: jasp.QmlStr = ""
+    descriptivePlotSeparateLines: jasp.QmlStr = ""
+    descriptivePlotSeparatePlot: jasp.QmlStr = ""
+    descriptivePlotCi: jasp.QmlBool = True
+    descriptivePlotCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    descriptivePlotYAxisLabel: jasp.QmlStr = ""
 
     # Bar plots
-    barPlotHorizontalAxis: str = ""
-    barPlotSeparatePlots: str = ""
-    barPlotErrorBars: bool = False
+    barPlotHorizontalAxis: jasp.QmlStr = ""
+    barPlotSeparatePlots: jasp.QmlStr = ""
+    barPlotErrorBars: jasp.QmlBool = False
     barPlotErrorBarType: Literal["ci", "se"] = "ci"
-    barPlotCiInterval: float = Field(default=0.95, gt=0.0, lt=1.0)
-    barPlotHorizontalZeroFix: bool = True
-    labelYAxisTwo: str = ""
+    barPlotCiInterval: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    barPlotHorizontalZeroFix: jasp.QmlBool = True
+    labelYAxisTwo: jasp.QmlStr = ""
 
     # Raincloud plots
-    rainCloudHorizontalAxis: str = ""
-    rainCloudSeparatePlots: str = ""
-    rainCloudHorizontalDisplay: bool = False
-    rainCloudYAxisLabel: str = ""
+    rainCloudHorizontalAxis: jasp.QmlStr = ""
+    rainCloudSeparatePlots: jasp.QmlStr = ""
+    rainCloudHorizontalDisplay: jasp.QmlBool = False
+    rainCloudYAxisLabel: jasp.QmlStr = ""
 
     # Priors & Additional options
     priorSpecificationMode: Literal["acrossParameters", "perTerm"] = "acrossParameters"
-    cauchyPriorScaleFixedEffects: float = Field(default=0.5, gt=0.0)
-    cauchyPriorScaleRandomEffects: float = Field(default=1.0, gt=0.0)
-    cauchyPriorScaleCovariates: float = Field(default=0.354, gt=0.0)
+    cauchyPriorScaleFixedEffects: jasp.QmlFloat = Field(default=0.5, gt=0.0)
+    cauchyPriorScaleRandomEffects: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    cauchyPriorScaleCovariates: jasp.QmlFloat = Field(default=0.354, gt=0.0)
     customPriorSpecification: list[CustomPriorItem] = Field(default_factory=list)
 
     modelPrior: Literal["uniform", "betaBinomial", "Wilson", "Castillo", "Bernoulli", "custom"] = "uniform"
-    betaBinomialParameterA: float = Field(default=1.0, gt=0.0)
-    betaBinomialParameterB: float = Field(default=1.0, gt=0.0)
-    wilsonParameterLambda: float = Field(default=1.0, gt=0.0)
-    castilloParameterU: float = Field(default=1.0, ge=1.0)
-    bernoulliParameter: float = Field(default=0.5, gt=0.0, lt=1.0)
+    betaBinomialParameterA: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    betaBinomialParameterB: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    wilsonParameterLambda: jasp.QmlFloat = Field(default=1.0, gt=0.0)
+    castilloParameterU: jasp.QmlFloat = Field(default=1.0, ge=1.0)
+    bernoulliParameter: jasp.QmlFloat = Field(default=0.5, gt=0.0, lt=1.0)
 
     integrationMethod: Literal["automatic", "laplace"] = "automatic"
     samplingMethodNumericAccuracy: Literal["auto", "manual"] = "auto"
-    samplesNumericAccuracy: int = Field(default=10000, ge=100)
+    samplesNumericAccuracy: jasp.QmlInt = Field(default=10000, ge=100)
     samplingMethodMCMC: Literal["auto", "manual"] = "auto"
-    samplesMCMC: int = Field(default=1000, ge=100)
+    samplesMCMC: jasp.QmlInt = Field(default=1000, ge=100)
 
-    legacyResults: bool = False
-    hideNuisanceParameters: bool = True
-    enforcePrincipleOfMarginalityFixedEffects: bool = True
-    enforcePrincipleOfMarginalityRandomSlopes: bool = False
-    setSeed: bool = False
-    seed: int = 1
+    legacyResults: jasp.QmlBool = False
+    hideNuisanceParameters: jasp.QmlBool = True
+    enforcePrincipleOfMarginalityFixedEffects: jasp.QmlBool = True
+    enforcePrincipleOfMarginalityRandomSlopes: jasp.QmlBool = False
+    setSeed: jasp.QmlBool = False
+    seed: jasp.QmlInt = 1
 
-    @model_validator(mode="before")
+    @field_validator("repeatedMeasuresFactors", mode="before")
     @classmethod
-    def _coerce_qml(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
+    def _v_rm_factors(cls, v: Any) -> Any:
+        return coerce_rm_factors(v)
 
-        # RM factors
-        if "repeatedMeasuresFactors" in out:
-            raw_f = _unwrap_qml(out["repeatedMeasuresFactors"]) or []
-            parsed_f: list[dict[str, Any]] = []
-            for item in raw_f:
-                if isinstance(item, dict):
-                    name = str(item.get("name") or "")
-                    lvls = [str(l) for l in (item.get("levels") or []) if str(l)]
-                    if name:
-                        parsed_f.append({"name": name, "levels": lvls})
-            out["repeatedMeasuresFactors"] = parsed_f
+    @field_validator("repeatedMeasuresCells", mode="before")
+    @classmethod
+    def _v_rm_cells(cls, v: Any) -> Any:
+        return coerce_rm_cells(v)
 
-        # RM cells (keep empty strings so we can detect unfilled cells)
-        if "repeatedMeasuresCells" in out:
-            raw_c = _unwrap_qml(out["repeatedMeasuresCells"])
-            if raw_c is None:
-                out["repeatedMeasuresCells"] = []
-            elif isinstance(raw_c, list):
-                out["repeatedMeasuresCells"] = [
-                    str(_unwrap_qml(x) or "") for x in raw_c
-                ]
-            elif isinstance(raw_c, str):
-                out["repeatedMeasuresCells"] = [raw_c]
+    @field_validator("modelTerms", mode="before")
+    @classmethod
+    def _v_model_terms(cls, v: Any) -> Any:
+        return coerce_model_terms(v)
 
-        for list_key in ("betweenSubjectFactors", "covariates", "postHocTerms"):
-            if list_key in out:
-                out[list_key] = _coerce_str_list(out[list_key])
+    @field_validator("singleModelTerms", mode="before")
+    @classmethod
+    def _v_single_model_terms(cls, v: Any) -> Any:
+        return coerce_term_list(v)
 
-        for str_key in (
-            "descriptivePlotHorizontalAxis",
-            "descriptivePlotSeparateLines",
-            "descriptivePlotSeparatePlot",
-            "barPlotHorizontalAxis",
-            "barPlotSeparatePlots",
-            "rainCloudHorizontalAxis",
-            "rainCloudSeparatePlots",
-        ):
-            if str_key in out:
-                out[str_key] = _coerce_single_str(out[str_key])
+    @field_validator("customPriorSpecification", mode="before")
+    @classmethod
+    def _v_custom_prior(cls, v: Any) -> Any:
+        return coerce_custom_prior_spec(v)
 
-        # modelTerms
-        if "modelTerms" in out:
-            raw_mt = _unwrap_qml(out["modelTerms"]) or []
-            parsed_mt: list[dict[str, Any]] = []
-            for item in raw_mt:
-                if isinstance(item, dict):
-                    comps = _coerce_components(item.get("components"))
-                    if comps:
-                        parsed_mt.append(
-                            {
-                                "components": comps,
-                                "isNuisance": bool(item.get("isNuisance", False)),
-                            }
-                        )
-                elif isinstance(item, (str, list)):
-                    comps = _coerce_components(item)
-                    if comps:
-                        parsed_mt.append({"components": comps, "isNuisance": False})
-            out["modelTerms"] = parsed_mt
-
-        # singleModelTerms
-        if "singleModelTerms" in out:
-            raw_sm = _unwrap_qml(out["singleModelTerms"]) or []
-            parsed_sm: list[list[str]] = []
-            for item in raw_sm:
-                if isinstance(item, dict):
-                    comps = _coerce_components(item.get("components"))
-                else:
-                    comps = _coerce_components(item)
-                if comps:
-                    parsed_sm.append(comps)
-            out["singleModelTerms"] = parsed_sm
-
-        # customPriorSpecification
-        if "customPriorSpecification" in out:
-            raw_cp = _unwrap_qml(out["customPriorSpecification"]) or []
-            parsed_cp: list[dict[str, Any]] = []
-            for item in raw_cp:
-                if isinstance(item, dict):
-                    comps = _coerce_components(item.get("components"))
-                    if comps:
-                        parsed_cp.append(
-                            {
-                                "components": comps,
-                                "inclusionProbability": float(item.get("inclusionProbability", 0.5)),
-                                "scaleFixedEffects": float(item.get("scaleFixedEffects", 0.5)),
-                            }
-                        )
-            out["customPriorSpecification"] = parsed_cp
-
-        # Normalize modelPrior casing
-        if isinstance(out.get("modelPrior"), str):
-            mp_map = {
-                "uniform": "uniform",
-                "betabinomial": "betaBinomial",
-                "beta-binomial": "betaBinomial",
-                "beta_binomial": "betaBinomial",
-                "wilson": "Wilson",
-                "castillo": "Castillo",
-                "bernoulli": "Bernoulli",
-                "custom": "custom",
-            }
-            low = out["modelPrior"].lower()
-            if low in mp_map:
-                out["modelPrior"] = mp_map[low]
-
-        # Normalize CI levels
-        for ci_key in ("credibleInterval", "descriptivePlotCiLevel", "barPlotCiInterval"):
-            if ci_key in out:
-                out[ci_key] = _normalize_ci_level(out[ci_key])
-
-        return out
+    @field_validator("modelPrior", mode="before")
+    @classmethod
+    def _v_model_prior(cls, v: Any) -> Any:
+        return normalize_model_prior(v)
 
 
 class AnovaModelRow(BaseModel):

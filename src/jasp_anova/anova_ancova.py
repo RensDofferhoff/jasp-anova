@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, field_validator
 from scipy import stats
 
 import jasp
@@ -24,11 +24,9 @@ from ._common import (
     build_design_matrix,
     build_display_map,
     clean_slug,
-    coerce_components,
+    coerce_any_list,
     coerce_contrasts,
     coerce_model_terms,
-    coerce_single_str,
-    coerce_str_list,
     coerce_term_list,
     compact_letter_display,
     compute_grouped_descriptives,
@@ -39,9 +37,7 @@ from ._common import (
     eta_ci_from_es,
     factor_level_orders,
     kruskal_wallis_stat,
-    make_footnotes,
     mann_whitney_rank_biserial,
-    normalize_ci_level,
     orth_basis,
     parse_custom_contrasts,
     partial_eta_ci_from_f,
@@ -60,220 +56,184 @@ from .order_restrictions import (
 )
 
 
-class _AnovaBaseOptions(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    dependent: str = jasp.Var()
-    fixedFactors: list[str] = jasp.Vars(min_levels=2)
-    randomFactors: list[str] = jasp.Vars(min_levels=2)
-    wlsWeights: str = jasp.Var()
+class _AnovaBaseOptions(jasp.OptionsModel):
+    dependent: jasp.QmlVar = jasp.Var()
+    fixedFactors: jasp.QmlVars = jasp.Vars(min_levels=2)
+    randomFactors: jasp.QmlVars = jasp.Vars(min_levels=2)
+    wlsWeights: jasp.QmlVar = jasp.Var()
     modelTerms: list[TermSpec] = Field(default_factory=list)
     components: list[Any] = Field(default_factory=list)
     sumOfSquares: Literal["type1", "type2", "type3"] = "type3"
 
     # Display
-    descriptives: bool = False
-    effectSizeEstimates: bool = False
-    effectSizeEtaSquared: bool = False
-    effectSizePartialEtaSquared: bool = False
-    effectSizeOmegaSquared: bool = True
-    effectSizePartialOmegaSquared: bool = False
-    effectSizeGeneralEtaSquared: bool = False
-    effectSizeCi: bool = False
-    effectSizeCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
-    vovkSellke: bool = False
+    descriptives: jasp.QmlBool = False
+    effectSizeEstimates: jasp.QmlBool = False
+    effectSizeEtaSquared: jasp.QmlBool = False
+    effectSizePartialEtaSquared: jasp.QmlBool = False
+    effectSizeOmegaSquared: jasp.QmlBool = True
+    effectSizePartialOmegaSquared: jasp.QmlBool = False
+    effectSizeGeneralEtaSquared: jasp.QmlBool = False
+    effectSizeCi: jasp.QmlBool = False
+    effectSizeCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    vovkSellke: jasp.QmlBool = False
 
     # Assumptions
-    homogeneityTests: bool = False
-    homogeneityCorrectionNone: bool = True
-    homogeneityCorrectionBrown: bool = False
-    homogeneityCorrectionWelch: bool = False
-    qqPlot: bool = False
-    qqPlotCi: bool = False
-    qqPlotCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
+    homogeneityTests: jasp.QmlBool = False
+    homogeneityCorrectionNone: jasp.QmlBool = True
+    homogeneityCorrectionBrown: jasp.QmlBool = False
+    homogeneityCorrectionWelch: jasp.QmlBool = False
+    qqPlot: jasp.QmlBool = False
+    qqPlotCi: jasp.QmlBool = False
+    qqPlotCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
     # Contrasts
     contrasts: list[ContrastSpec] = Field(default_factory=list)
     customContrasts: list[Any] = Field(default_factory=list)
-    contrastCi: bool = False
-    contrastCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
-    contrastEffectSize: bool = False
+    contrastCi: jasp.QmlBool = False
+    contrastCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    contrastEffectSize: jasp.QmlBool = False
 
     # Post Hoc
     postHocAvailableTerms: list[Any] = Field(default_factory=list)
     postHocTerms: list[list[str]] = Field(default_factory=list)
-    postHocTypeStandard: bool = True
-    postHocTypeStandardEffectSize: bool = False
-    postHocTypeStandardBootstrap: bool = False
-    postHocTypeStandardBootstrapSamples: int = Field(default=1000, ge=2, le=100000)
-    postHocTypeGames: bool = False
-    postHocTypeDunnet: bool = False
-    postHocTypeDunn: bool = False
-    postHocCorrectionTukey: bool = True
-    postHocCorrectionScheffe: bool = False
-    postHocCorrectionBonferroni: bool = False
-    postHocCorrectionHolm: bool = False
-    postHocCorrectionSidak: bool = False
-    postHocCorrectionFdr: bool = False
-    postHocCi: bool = False
-    postHocCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
-    postHocSignificanceFlag: bool = False
-    postHocConditionalTable: bool = False
-    postHocLetterTable: bool = False
-    postHocLetterAlpha: float = Field(default=0.05, gt=0.0, lt=1.0)
+    postHocTypeStandard: jasp.QmlBool = True
+    postHocTypeStandardEffectSize: jasp.QmlBool = False
+    postHocTypeStandardBootstrap: jasp.QmlBool = False
+    postHocTypeStandardBootstrapSamples: jasp.QmlInt = Field(default=1000, ge=2, le=100000)
+    postHocTypeGames: jasp.QmlBool = False
+    postHocTypeDunnet: jasp.QmlBool = False
+    postHocTypeDunn: jasp.QmlBool = False
+    postHocCorrectionTukey: jasp.QmlBool = True
+    postHocCorrectionScheffe: jasp.QmlBool = False
+    postHocCorrectionBonferroni: jasp.QmlBool = False
+    postHocCorrectionHolm: jasp.QmlBool = False
+    postHocCorrectionSidak: jasp.QmlBool = False
+    postHocCorrectionFdr: jasp.QmlBool = False
+    postHocCi: jasp.QmlBool = False
+    postHocCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    postHocSignificanceFlag: jasp.QmlBool = False
+    postHocConditionalTable: jasp.QmlBool = False
+    postHocLetterTable: jasp.QmlBool = False
+    postHocLetterAlpha: jasp.QmlFloat = Field(default=0.05, gt=0.0, lt=1.0)
 
     # Marginal Means
     marginalMeanAvailableTerms: list[Any] = Field(default_factory=list)
     marginalMeanTerms: list[list[str]] = Field(default_factory=list)
-    marginalMeanComparedToZero: bool = False
+    marginalMeanComparedToZero: jasp.QmlBool = False
     marginalMeanCiCorrection: Literal["none", "bonferroni", "sidak"] = "none"
-    marginalMeanBootstrap: bool = False
-    marginalMeanBootstrapSamples: int = Field(default=1000, ge=2, le=100000)
+    marginalMeanBootstrap: jasp.QmlBool = False
+    marginalMeanBootstrapSamples: jasp.QmlInt = Field(default=1000, ge=2, le=100000)
 
     # Simple Main Effects
     simpleMainEffectAvailableFactors: list[Any] = Field(default_factory=list)
-    simpleMainEffectFactor: str = ""
-    simpleMainEffectModeratorFactorOne: str = ""
-    simpleMainEffectModeratorFactorTwo: str = ""
-    simpleEffectSizeEstimates: bool = False
-    simpleEffectSizePartialEtaSquared: bool = False
-    simpleEffectSizePartialOmegaSquared: bool = True
-    simpleEffectSizeCi: bool = False
-    simpleEffectSizeCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
+    simpleMainEffectFactor: jasp.QmlStr = ""
+    simpleMainEffectModeratorFactorOne: jasp.QmlStr = ""
+    simpleMainEffectModeratorFactorTwo: jasp.QmlStr = ""
+    simpleEffectSizeEstimates: jasp.QmlBool = False
+    simpleEffectSizePartialEtaSquared: jasp.QmlBool = False
+    simpleEffectSizePartialOmegaSquared: jasp.QmlBool = True
+    simpleEffectSizeCi: jasp.QmlBool = False
+    simpleEffectSizeCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
     # Nonparametrics
     kruskalWallisAvailableFactors: list[Any] = Field(default_factory=list)
-    kruskalWallisFactors: list[str] = Field(default_factory=list)
-    kruskalEffectSizeEstimates: bool = False
-    kruskalEpsilon: bool = True
-    kruskalEta: bool = False
-    kruskalCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
+    kruskalWallisFactors: jasp.QmlVars = Field(default_factory=list)
+    kruskalEffectSizeEstimates: jasp.QmlBool = False
+    kruskalEpsilon: jasp.QmlBool = True
+    kruskalEta: jasp.QmlBool = False
+    kruskalCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
 
     # Plots
     descriptivePlotAvailableFactors: list[Any] = Field(default_factory=list)
-    descriptivePlotHorizontalAxis: str = ""
-    descriptivePlotSeparateLines: str = ""
-    descriptivePlotSeparatePlot: str = ""
-    descriptivePlotErrorBar: bool = True
+    descriptivePlotHorizontalAxis: jasp.QmlStr = ""
+    descriptivePlotSeparateLines: jasp.QmlStr = ""
+    descriptivePlotSeparatePlot: jasp.QmlStr = ""
+    descriptivePlotErrorBar: jasp.QmlBool = True
     descriptivePlotErrorBarType: Literal["ci", "se"] = "ci"
-    descriptivePlotCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
-    normalizeErrorBarsDescriptives: bool = True
+    descriptivePlotCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    normalizeErrorBarsDescriptives: jasp.QmlBool = True
 
     barPlotVariables: list[Any] = Field(default_factory=list)
-    barPlotHorizontalAxis: str = ""
-    barPlotSeparatePlots: str = ""
-    barPlotErrorBars: bool = False
+    barPlotHorizontalAxis: jasp.QmlStr = ""
+    barPlotSeparatePlots: jasp.QmlStr = ""
+    barPlotErrorBars: jasp.QmlBool = False
     barPlotErrorBarType: Literal["ci", "se"] = "ci"
-    barPlotCiInterval: float = Field(default=0.95, gt=0.0, lt=1.0)
-    barPlotHorizontalZeroFix: bool = True
+    barPlotCiInterval: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    barPlotHorizontalZeroFix: jasp.QmlBool = True
 
     rainCloudAvailableFactors: list[Any] = Field(default_factory=list)
-    rainCloudHorizontalAxis: str = ""
-    rainCloudSeparatePlots: str = ""
-    rainCloudHorizontalDisplay: bool = False
-    rainCloudYAxisLabel: str = ""
+    rainCloudHorizontalAxis: jasp.QmlStr = ""
+    rainCloudSeparatePlots: jasp.QmlStr = ""
+    rainCloudHorizontalDisplay: jasp.QmlBool = False
+    rainCloudYAxisLabel: jasp.QmlStr = ""
 
     # Export to data
-    residualsSavedToData: bool = False
-    residualsSavedToDataColumn: str = ""
+    residualsSavedToData: jasp.QmlBool = False
+    residualsSavedToDataColumn: jasp.QmlStr = ""
     residualsSavedToDataType: Literal["raw", "standard", "student"] = "raw"
-    predictionsSavedToData: bool = False
-    predictionsSavedToDataColumn: str = ""
+    predictionsSavedToData: jasp.QmlBool = False
+    predictionsSavedToDataColumn: jasp.QmlStr = ""
 
     # Order restrictions / UI passthroughs
     restrictedModels: list[Any] = Field(default_factory=list)
-    restrictedAvailableCoefficients: bool = False
-    restrictedBootstrap: bool = False
-    restrictedBootstrapCiLevel: float = Field(default=0.95, gt=0.0, lt=1.0)
-    restrictedBootstrapSamples: int = Field(default=1000, ge=2, le=100000)
-    restrictedHeterogeneityCorrection: str = "none"
-    restrictedInformedHypothesisTestForAllModels: bool = False
-    restrictedInterceptInclusion: bool = False
-    restrictedMarginalMeanForAllModels: bool = False
+    restrictedAvailableCoefficients: jasp.QmlBool = False
+    restrictedBootstrap: jasp.QmlBool = False
+    restrictedBootstrapCiLevel: jasp.QmlCI = Field(default=0.95, gt=0.0, lt=1.0)
+    restrictedBootstrapSamples: jasp.QmlInt = Field(default=1000, ge=2, le=100000)
+    restrictedHeterogeneityCorrection: jasp.QmlStr = "none"
+    restrictedInformedHypothesisTestForAllModels: jasp.QmlBool = False
+    restrictedInterceptInclusion: jasp.QmlBool = False
+    restrictedMarginalMeanForAllModels: jasp.QmlBool = False
     restrictedMarginalMeanTerms: list[Any] = Field(default_factory=list)
     restrictedModelTerms: list[Any] = Field(default_factory=list)
-    restrictedModelComparison: str = "complement"
-    restrictedModelComparisonCoefficients: bool = False
-    restrictedModelComparisonCoefficientsHighlight: bool = True
-    restrictedModelComparisonMatrix: bool = False
-    restrictedModelComparisonReference: str = "Model 1"
-    restrictedModelComparisonWeights: bool = True
-    restrictedModelSummaryForAllModels: bool = False
-    informedHypothesisTest: bool = False
-    marginalMean: bool = False
-    summary: bool = False
-    syntax: str = ""
+    restrictedModelComparison: jasp.QmlStr = "complement"
+    restrictedModelComparisonCoefficients: jasp.QmlBool = False
+    restrictedModelComparisonCoefficientsHighlight: jasp.QmlBool = True
+    restrictedModelComparisonMatrix: jasp.QmlBool = False
+    restrictedModelComparisonReference: jasp.QmlStr = "Model 1"
+    restrictedModelComparisonWeights: jasp.QmlBool = True
+    restrictedModelSummaryForAllModels: jasp.QmlBool = False
+    informedHypothesisTest: jasp.QmlBool = False
+    marginalMean: jasp.QmlBool = False
+    summary: jasp.QmlBool = False
+    syntax: jasp.QmlStr = ""
 
     # Invisible plot sizes
-    plotWidth: int = 480
-    plotHeight: int = 320
-    plotWidthDescriptivesPlotLegend: int = 430
-    plotHeightDescriptivesPlotLegend: int = 300
-    plotWidthDescriptivesPlotNoLegend: int = 350
-    plotHeightDescriptivesPlotNoLegend: int = 300
-    plotWidthQQPlot: int = 300
-    plotHeightQQPlot: int = 300
+    plotWidth: jasp.QmlInt = 480
+    plotHeight: jasp.QmlInt = 320
+    plotWidthDescriptivesPlotLegend: jasp.QmlInt = 430
+    plotHeightDescriptivesPlotLegend: jasp.QmlInt = 300
+    plotWidthDescriptivesPlotNoLegend: jasp.QmlInt = 350
+    plotHeightDescriptivesPlotNoLegend: jasp.QmlInt = 300
+    plotWidthQQPlot: jasp.QmlInt = 300
+    plotHeightQQPlot: jasp.QmlInt = 300
 
-    @model_validator(mode="before")
+    @field_validator("modelTerms", mode="before")
     @classmethod
-    def _coerce_qml(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        for sk in (
-            "dependent",
-            "wlsWeights",
-            "simpleMainEffectFactor",
-            "simpleMainEffectModeratorFactorOne",
-            "simpleMainEffectModeratorFactorTwo",
-            "descriptivePlotHorizontalAxis",
-            "descriptivePlotSeparateLines",
-            "descriptivePlotSeparatePlot",
-            "barPlotHorizontalAxis",
-            "barPlotSeparatePlots",
-            "rainCloudHorizontalAxis",
-            "rainCloudSeparatePlots",
-        ):
-            if sk in out:
-                out[sk] = coerce_single_str(out[sk])
+    def _v_model_terms(cls, v: Any) -> Any:
+        return coerce_model_terms(v)
 
-        for lk in ("fixedFactors", "randomFactors", "covariates", "kruskalWallisFactors"):
-            if lk in out:
-                out[lk] = coerce_str_list(out[lk])
+    @field_validator("postHocTerms", "marginalMeanTerms", mode="before")
+    @classmethod
+    def _v_term_lists(cls, v: Any) -> Any:
+        return coerce_term_list(v)
 
-        if "modelTerms" in out:
-            out["modelTerms"] = coerce_model_terms(out["modelTerms"])
-        if "postHocTerms" in out:
-            out["postHocTerms"] = coerce_term_list(out["postHocTerms"])
-        if "marginalMeanTerms" in out:
-            out["marginalMeanTerms"] = coerce_term_list(out["marginalMeanTerms"])
-        if "contrasts" in out:
-            out["contrasts"] = coerce_contrasts(out["contrasts"])
-        for qml_list_key in (
-            "restrictedMarginalMeanTerms",
-            "restrictedModelTerms",
-            "restrictedModels",
-            "customContrasts",
-            "rainCloudAvailableFactors",
-        ):
-            if qml_list_key in out and isinstance(out[qml_list_key], dict):
-                val = out[qml_list_key].get("value", [])
-                out[qml_list_key] = val if isinstance(val, list) else ([val] if val else [])
+    @field_validator("contrasts", mode="before")
+    @classmethod
+    def _v_contrasts(cls, v: Any) -> Any:
+        return coerce_contrasts(v)
 
-        for ck in (
-            "effectSizeCiLevel",
-            "qqPlotCiLevel",
-            "contrastCiLevel",
-            "postHocCiLevel",
-            "simpleEffectSizeCiLevel",
-            "kruskalCiLevel",
-            "descriptivePlotCiLevel",
-            "barPlotCiInterval",
-            "restrictedBootstrapCiLevel",
-        ):
-            if ck in out:
-                out[ck] = normalize_ci_level(out[ck])
-        return out
+    @field_validator(
+        "restrictedMarginalMeanTerms",
+        "restrictedModelTerms",
+        "restrictedModels",
+        "customContrasts",
+        "rainCloudAvailableFactors",
+        mode="before",
+    )
+    @classmethod
+    def _v_any_lists(cls, v: Any) -> Any:
+        return coerce_any_list(v)
 
 
 class AnovaOptions(_AnovaBaseOptions):
@@ -281,9 +241,9 @@ class AnovaOptions(_AnovaBaseOptions):
 
 
 class AncovaOptions(_AnovaBaseOptions):
-    covariates: list[str] = jasp.Vars(min_numeric_levels=2)
-    wlsWeights: str = jasp.Var(min_numeric_levels=2)
-    factorCovariateIndependenceCheck: bool = False
+    covariates: jasp.QmlVars = jasp.Vars(min_numeric_levels=2)
+    wlsWeights: jasp.QmlVar = jasp.Var(min_numeric_levels=2)
+    factorCovariateIndependenceCheck: jasp.QmlBool = False
 
 
 # ── Pure Computation Helpers & Cached Steps ──────────────────────────────────
@@ -2308,8 +2268,8 @@ def _run_anova_ancova(
                 [
                     e
                     for e in opts.customContrasts
-                    if len(coerce_components(e.get("value"))) == len(vs_c)
-                    and set(coerce_components(e.get("value"))) == set(vs_c)
+                    if len(jasp.qml.coerce_str_list(e.get("value"))) == len(vs_c)
+                    and set(jasp.qml.coerce_str_list(e.get("value"))) == set(vs_c)
                 ]
                 if ct_c == "custom"
                 else []
@@ -2386,7 +2346,7 @@ def _run_anova_ancova(
                 f"{ct_name} Contrast - {v_disp}",
                 columns=c_cols,
                 rows=[sanitize_row({k: r.get(k) for k in ck}) for r in item["rows"]],
-                footnotes=make_footnotes(c_notes, f"fn_c_{clean_slug(tbl_id)}"),
+                footnotes=c_notes,
             )
             if item.get("coef_rows"):
                 coef_cols = [
@@ -2583,7 +2543,7 @@ def _run_anova_ancova(
                     ph_title,
                     columns=p_cols,
                     rows=ph_rows_out,
-                    footnotes=make_footnotes(ph_notes, f"fn_ph_{t_id}"),
+                    footnotes=ph_notes,
                 )
 
                 if opts.postHocConditionalTable and item["conditional"]:
@@ -2606,7 +2566,7 @@ def _run_anova_ancova(
                             f"Conditional Post Hoc Comparisons - {fv_disp}",
                             columns=c_cols,
                             rows=c_rows_out,
-                            footnotes=make_footnotes(ph_notes, f"fn_phc_{t_id}_{clean_slug(fv)}"),
+                            footnotes=ph_notes,
                         )
 
                 if opts.postHocLetterTable:
@@ -2663,7 +2623,7 @@ def _run_anova_ancova(
                 f"Dunnett Post Hoc Comparisons - {dv_lbl}",
                 columns=dn_cols,
                 rows=dn_rows_out,
-                footnotes=make_footnotes(["Results based on uncorrected means."], f"fn_dn_{dv_id}"),
+                footnotes=["Results based on uncorrected means."],
             )
 
         for gh in ph_res["games"]:
@@ -2704,7 +2664,7 @@ def _run_anova_ancova(
                 f"Games-Howell Post Hoc Comparisons - {gv_lbl}",
                 columns=gh_cols,
                 rows=gh_rows_out,
-                footnotes=make_footnotes(["Results based on uncorrected means."], f"fn_gh_{gv_id}"),
+                footnotes=["Results based on uncorrected means."],
             )
 
     # ── 6. Marginal Means ───────────────────────────────────────────────────
@@ -2787,7 +2747,7 @@ def _run_anova_ancova(
                 f"Bootstrapped Marginal Means - {t_lbl}" if is_boot_mm else f"Marginal Means - {t_lbl}",
                 columns=m_cols,
                 rows=[sanitize_row({k: r.get(k) for k in mk}) for r in item["rows"]],
-                footnotes=make_footnotes(mm_notes, f"fn_mm_{t_id}"),
+                footnotes=mm_notes,
             )
 
     # ── 7. Simple Main Effects ──────────────────────────────────────────────
@@ -2880,7 +2840,7 @@ def _run_anova_ancova(
             f"Simple Main Effects - {display_map.get(sf, jg.decode_label(sf))}",
             columns=se_cols,
             rows=out_se,
-            footnotes=make_footnotes(se_notes, "fn_se"),
+            footnotes=se_notes,
         )
 
     # ── 8. Kruskal-Wallis & Dunn Nonparametric ──────────────────────────────
@@ -2982,7 +2942,7 @@ def _run_anova_ancova(
                 "Kruskal-Wallis Test",
                 columns=kw_cols,
                 rows=kw_out,
-                footnotes=make_footnotes(ignored_note, "fn_kw"),
+                footnotes=ignored_note,
             )
 
             def _dunn_sig(pv: float) -> str:
@@ -3026,7 +2986,7 @@ def _run_anova_ancova(
                     f"Dunn's Post Hoc Comparisons - {f_disp}",
                     columns=d_cols,
                     rows=d_rows_out,
-                    footnotes=make_footnotes(d_notes, f"fn_dunn_{clean_slug(dt['factor'])}"),
+                    footnotes=d_notes,
                 )
 
     # ── 9. Order Restricted Hypotheses ──────────────────────────────────────

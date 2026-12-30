@@ -10,7 +10,7 @@ from typing import Any
 import altair as alt
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 from scipy import optimize, special, stats
 
 import jasp
@@ -19,61 +19,7 @@ import jasp_graphs as jg
 INTERACTION_SEP = " ✻ "
 
 
-# ── QML Payload Unwrapping & Normalization ───────────────────────────────────
-
-
-def unwrap_qml(val: Any) -> Any:
-    """Unwrap JASP QML variable/list envelopes like `{'value': ..., 'types': ...}`."""
-    if isinstance(val, dict) and "value" in val and (
-        "types" in val or "optionKey" in val
-    ):
-        return val["value"]
-    return val
-
-
-def coerce_str_list(val: Any) -> list[str]:
-    v = unwrap_qml(val)
-    if v is None:
-        return []
-    if isinstance(v, str):
-        return [v] if v else []
-    if isinstance(v, list):
-        out: list[str] = []
-        for item in v:
-            u = unwrap_qml(item)
-            if isinstance(u, str) and u:
-                out.append(u)
-        return out
-    return []
-
-
-def coerce_single_str(val: Any) -> str:
-    v = unwrap_qml(val)
-    if v is None:
-        return ""
-    if isinstance(v, list):
-        return str(unwrap_qml(v[0])) if v else ""
-    return str(v)
-
-
-def normalize_ci_level(val: Any) -> Any:
-    if isinstance(val, (int, float)) and 1.0 < float(val) < 100.0:
-        return float(val) / 100.0
-    return val
-
-
-def coerce_components(raw: Any) -> list[str]:
-    u = unwrap_qml(raw)
-    if isinstance(u, str):
-        return [u] if u else []
-    if isinstance(u, list):
-        out: list[str] = []
-        for item in u:
-            x = unwrap_qml(item)
-            if isinstance(x, str) and x:
-                out.append(x)
-        return out
-    return []
+# ── Domain-Specific QML Coercion Helpers ─────────────────────────────────────
 
 
 class TermSpec(BaseModel):
@@ -82,13 +28,8 @@ class TermSpec(BaseModel):
 
 
 class ContrastSpec(BaseModel):
-    variable: list[str] = Field(default_factory=list)
+    variable: jasp.QmlVars = Field(default_factory=list)
     contrast: str = "none"
-
-    @field_validator("variable", mode="before")
-    @classmethod
-    def _coerce_var(cls, v: Any) -> list[str]:
-        return coerce_components(v)
 
 
 class RMFactorSpec(BaseModel):
@@ -96,8 +37,21 @@ class RMFactorSpec(BaseModel):
     levels: list[str]
 
 
+class CustomPriorItem(BaseModel):
+    components: list[str]
+    inclusionProbability: float = 0.5
+    scaleFixedEffects: float = 0.5
+
+
+def coerce_any_list(raw: Any) -> list[Any]:
+    val = jasp.qml.unwrap_qml(raw)
+    if val is None or val == "":
+        return []
+    return list(val) if isinstance(val, (list, tuple)) else [val]
+
+
 def coerce_model_terms(raw: Any) -> list[dict[str, Any]]:
-    val = unwrap_qml(raw)
+    val = jasp.qml.unwrap_qml(raw)
     if not val:
         return []
     out: list[dict[str, Any]] = []
@@ -105,8 +59,11 @@ def coerce_model_terms(raw: Any) -> list[dict[str, Any]]:
         return [{"components": [val], "isNuisance": False}]
     if isinstance(val, list):
         for item in val:
-            if isinstance(item, dict):
-                comps = coerce_components(
+            if isinstance(item, TermSpec):
+                if item.components:
+                    out.append(item.model_dump())
+            elif isinstance(item, dict):
+                comps = jasp.qml.coerce_str_list(
                     item.get("components")
                     if "components" in item
                     else item.get("variable")
@@ -119,7 +76,7 @@ def coerce_model_terms(raw: Any) -> list[dict[str, Any]]:
                         }
                     )
             else:
-                comps = coerce_components(item)
+                comps = jasp.qml.coerce_str_list(item)
                 if comps:
                     out.append({"components": comps, "isNuisance": False})
     return out
@@ -145,7 +102,7 @@ def default_model_terms(
 
 
 def coerce_term_list(raw: Any) -> list[list[str]]:
-    val = unwrap_qml(raw)
+    val = jasp.qml.unwrap_qml(raw)
     if not val:
         return []
     out: list[list[str]] = []
@@ -154,25 +111,29 @@ def coerce_term_list(raw: Any) -> list[list[str]]:
     if isinstance(val, list):
         for el in val:
             if isinstance(el, dict):
-                v = coerce_components(
+                v = jasp.qml.coerce_str_list(
                     el.get("components") if "components" in el else el.get("variable")
                 )
             else:
-                v = coerce_components(el)
+                v = jasp.qml.coerce_str_list(el)
             if v:
                 out.append(v)
     return out
 
 
 def coerce_contrasts(raw: Any) -> list[dict[str, Any]]:
-    val = unwrap_qml(raw)
+    val = jasp.qml.unwrap_qml(raw)
     if not isinstance(val, list):
         return []
     out: list[dict[str, Any]] = []
     for el in val:
+        if isinstance(el, ContrastSpec):
+            if el.variable and el.contrast != "none":
+                out.append(el.model_dump())
+            continue
         if not isinstance(el, dict):
             continue
-        var = coerce_components(el.get("variable", ""))
+        var = jasp.qml.coerce_str_list(el.get("variable", ""))
         ct = str(el.get("contrast", "none") or "none")
         if var and ct != "none":
             out.append({"variable": var, "contrast": ct})
@@ -180,11 +141,15 @@ def coerce_contrasts(raw: Any) -> list[dict[str, Any]]:
 
 
 def coerce_rm_factors(raw: Any) -> list[dict[str, Any]]:
-    val = unwrap_qml(raw)
+    val = jasp.qml.unwrap_qml(raw)
     if not isinstance(val, list):
         return []
     out: list[dict[str, Any]] = []
     for el in val:
+        if isinstance(el, RMFactorSpec):
+            if el.name:
+                out.append(el.model_dump())
+            continue
         if not isinstance(el, dict):
             continue
         name = str(el.get("name") or "")
@@ -195,14 +160,55 @@ def coerce_rm_factors(raw: Any) -> list[dict[str, Any]]:
 
 
 def coerce_rm_cells(raw: Any) -> list[str]:
-    val = unwrap_qml(raw)
+    val = jasp.qml.unwrap_qml(raw)
     if val is None:
         return []
     if isinstance(val, str):
         return [val]
     if isinstance(val, list):
-        return [str(unwrap_qml(x) or "") for x in val]
+        return [str(jasp.qml.unwrap_qml(x) or "") for x in val]
     return []
+
+
+def coerce_custom_prior_spec(raw: Any) -> list[dict[str, Any]]:
+    val = jasp.qml.unwrap_qml(raw) or []
+    if not isinstance(val, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in val:
+        if isinstance(item, CustomPriorItem):
+            if item.components:
+                out.append(item.model_dump())
+            continue
+        if isinstance(item, dict):
+            comps = jasp.qml.coerce_str_list(item.get("components"))
+            if comps:
+                out.append(
+                    {
+                        "components": comps,
+                        "inclusionProbability": float(item.get("inclusionProbability", 0.5)),
+                        "scaleFixedEffects": float(item.get("scaleFixedEffects", 0.5)),
+                    }
+                )
+    return out
+
+
+_MODEL_PRIOR_MAP: dict[str, str] = {
+    "uniform": "uniform",
+    "betabinomial": "betaBinomial",
+    "beta-binomial": "betaBinomial",
+    "beta_binomial": "betaBinomial",
+    "wilson": "Wilson",
+    "castillo": "Castillo",
+    "bernoulli": "Bernoulli",
+    "custom": "custom",
+}
+
+
+def normalize_model_prior(val: Any) -> Any:
+    if isinstance(val, str):
+        return _MODEL_PRIOR_MAP.get(val.lower(), val)
+    return val
 
 
 # ── Formatting & Label Safety Helpers ────────────────────────────────────────
@@ -236,15 +242,15 @@ def term_key_canon(comps: list[str] | str) -> str:
 
 
 def term_display_str(comps: list[str], display_map: dict[str, str] | None = None) -> str:
-    lbls = [
-        (display_map.get(c) if display_map else None) or jg.decode_label(c)
-        for c in comps
-    ]
-    return INTERACTION_SEP.join(lbls)
+    return jasp.format_term_display(
+        comps,
+        lambda c: (display_map.get(c) if display_map else None) or jg.decode_label(c),
+        sep=INTERACTION_SEP,
+    )
 
 
 def clean_slug(text: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_]+", "_", str(text)).strip("_") or "plot"
+    return re.sub(r"[^A-Za-z0-9_]+", "_", jasp.slug_node_id(str(text))).strip("_") or "plot"
 
 
 def sanitize_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -259,15 +265,6 @@ def sanitize_row(row: dict[str, Any]) -> dict[str, Any]:
         else:
             out[k] = v
     return out
-
-
-def make_footnotes(texts: list[str] | tuple[str, ...], prefix: str = "fn") -> list[jasp.Footnote]:
-    """Convert non-empty footnote strings into `jasp.Footnote` nodes."""
-    return [
-        jasp.Footnote(id=f"{prefix}_{idx}", text=str(txt))
-        for idx, txt in enumerate(texts)
-        if txt
-    ]
 
 
 # ── Linear Model Contrast Matrices & QR Projection Helpers ───────────────────
@@ -1249,7 +1246,7 @@ def parse_custom_contrasts(
     matched: dict[str, Any] | None = None
     t_set = set(target_vars)
     for entry in custom_contrasts:
-        val_list = coerce_components(entry.get("value"))
+        val_list = jasp.qml.coerce_str_list(entry.get("value"))
         if len(val_list) == len(target_vars) and set(val_list) == t_set:
             matched = entry
             break

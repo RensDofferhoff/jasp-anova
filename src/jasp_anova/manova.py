@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 import polars as pl
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import Field, field_validator
 from scipy import stats
 
 import jasp
@@ -19,9 +19,7 @@ from ._common import (
     build_display_map,
     clean_slug,
     coerce_model_terms,
-    coerce_str_list,
     default_model_terms,
-    make_footnotes,
     orth_basis,
     sanitize_row,
     term_display_str,
@@ -29,48 +27,38 @@ from ._common import (
 )
 
 
-class ManovaOptions(BaseModel):
-    model_config = ConfigDict(extra="ignore")
-
-    dependent: list[str] = jasp.Vars()
-    fixedFactors: list[str] = jasp.Vars(min_levels=2)
-    randomFactors: list[str] = jasp.Vars(min_levels=2)
+class ManovaOptions(jasp.OptionsModel):
+    dependent: jasp.QmlVars = jasp.Vars()
+    fixedFactors: jasp.QmlVars = jasp.Vars(min_levels=2)
+    randomFactors: jasp.QmlVars = jasp.Vars(min_levels=2)
     components: list[Any] = Field(default_factory=list)
     modelTerms: list[TermSpec] = Field(default_factory=list)
-    includeIntercept: bool = True
+    includeIntercept: jasp.QmlBool = True
 
-    testPillai: bool = True
-    testWilks: bool = False
-    testHotellingLawley: bool = False
-    testRoy: bool = False
+    testPillai: jasp.QmlBool = True
+    testWilks: jasp.QmlBool = False
+    testHotellingLawley: jasp.QmlBool = False
+    testRoy: jasp.QmlBool = False
 
-    anovaTables: bool = False
-    vovkSellke: bool = False
-    boxMTest: bool = False
-    shapiroTest: bool = False
+    anovaTables: jasp.QmlBool = False
+    vovkSellke: jasp.QmlBool = False
+    boxMTest: jasp.QmlBool = False
+    shapiroTest: jasp.QmlBool = False
 
     # Invisible plot sizes
-    plotWidth: int = 480
-    plotHeight: int = 320
-    plotWidthQQPlot: int = 300
-    plotHeightQQPlot: int = 300
-    plotWidthDescriptivesPlotLegend: int = 430
-    plotHeightDescriptivesPlotLegend: int = 300
-    plotWidthDescriptivesPlotNoLegend: int = 350
-    plotHeightDescriptivesPlotNoLegend: int = 300
+    plotWidth: jasp.QmlInt = 480
+    plotHeight: jasp.QmlInt = 320
+    plotWidthQQPlot: jasp.QmlInt = 300
+    plotHeightQQPlot: jasp.QmlInt = 300
+    plotWidthDescriptivesPlotLegend: jasp.QmlInt = 430
+    plotHeightDescriptivesPlotLegend: jasp.QmlInt = 300
+    plotWidthDescriptivesPlotNoLegend: jasp.QmlInt = 350
+    plotHeightDescriptivesPlotNoLegend: jasp.QmlInt = 300
 
-    @model_validator(mode="before")
+    @field_validator("modelTerms", mode="before")
     @classmethod
-    def _coerce_qml(cls, data: Any) -> Any:
-        if not isinstance(data, dict):
-            return data
-        out = dict(data)
-        for lk in ("dependent", "fixedFactors", "randomFactors"):
-            if lk in out:
-                out[lk] = coerce_str_list(out[lk])
-        if "modelTerms" in out:
-            out["modelTerms"] = coerce_model_terms(out["modelTerms"])
-        return out
+    def _v_model_terms(cls, v: Any) -> Any:
+        return coerce_model_terms(v)
 
 
 def _multivariate_test_stats(
@@ -531,7 +519,7 @@ def manova(data: jasp.Dataset, opts: ManovaOptions) -> jasp.Report:
                     jasp.TableColumn(key="p", label="p", type="pvalue"),
                 ],
                 rows=[sanitize_row({"chi_sq": bm["chi_sq"], "df": bm["df"], "p": bm["p"]})],
-                footnotes=make_footnotes(bm_notes, "fn_bm"),
+                footnotes=bm_notes,
             )
 
     if opts.shapiroTest:
@@ -545,7 +533,7 @@ def manova(data: jasp.Dataset, opts: ManovaOptions) -> jasp.Report:
                 jasp.TableColumn(key="p", label="p", type="pvalue"),
             ],
             rows=[sanitize_row({"w": sh["w"], "p": sh["p"]})],
-            footnotes=make_footnotes(sh_notes, "fn_sh"),
+            footnotes=sh_notes,
         )
 
     return report
