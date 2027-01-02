@@ -883,6 +883,72 @@ def _emit_marginal_posterior_plots(
                 report.plot(f"{prefix}/{slug}", ttl, chart, width=460, height=300)
 
 
+def _logit_bounded_r2_kde(
+    grid: np.ndarray,
+    draw_arrays: list[np.ndarray],
+    model_weights: list[float],
+) -> np.ndarray | None:
+    """Smooth logit-transformed bounded KDE on (0, 1) matching R NG `.banova_build_rsq_plot`.
+
+    Excludes degenerate point mass at R² = 0 (null model) from the continuous density curve
+    and scales by interior posterior mass so density smoothly approaches 0 at boundaries.
+    """
+    vals_parts: list[np.ndarray] = []
+    wts_parts: list[np.ndarray] = []
+    for arr_raw, w_m in zip(draw_arrays, model_weights):
+        wf = float(w_m)
+        if wf <= 0.0 or not math.isfinite(wf):
+            continue
+        arr = np.asarray(arr_raw, dtype=np.float64)
+        arr = arr[np.isfinite(arr)]
+        if arr.size == 0:
+            continue
+        vals_parts.append(arr)
+        wts_parts.append(np.full(arr.size, wf / float(arr.size), dtype=np.float64))
+    if not vals_parts:
+        return None
+
+    vals = np.concatenate(vals_parts)
+    wts = np.concatenate(wts_parts)
+    w_tot = float(np.sum(wts))
+    if w_tot <= 0.0 or not math.isfinite(w_tot):
+        return None
+    wts = wts / w_tot
+
+    pos_mask = (vals > 1e-6) & (vals < 1.0 - 1e-6)
+    if int(np.sum(pos_mask)) < 5:
+        return None
+
+    vals_in = vals[pos_mask]
+    w_in = wts[pos_mask]
+    mass_in = float(np.sum(w_in))
+    if mass_in <= 0.0:
+        return None
+    w_in = w_in / mass_in
+
+    z_in = np.log(vals_in / (1.0 - vals_in))
+    z_sd = float(np.std(z_in, ddof=1)) if z_in.size > 1 else 0.0
+    q25, q75 = np.quantile(z_in, [0.25, 0.75])
+    iqr_sd = float((q75 - q25) / 1.34)
+    scale = min(z_sd, iqr_sd) if (iqr_sd > 0.0 and z_sd > 0.0) else max(z_sd, iqr_sd)
+    bw = max(0.9 * scale * (float(z_in.size) ** (-0.2)), 0.05)
+
+    fx = np.zeros_like(grid, dtype=np.float64)
+    inner = (grid > 1e-6) & (grid < 1.0 - 1e-6)
+    if np.any(inner):
+        xg = grid[inner]
+        zg = np.log(xg / (1.0 - xg))
+        # Vectorized weighted Gaussian kernel evaluation in logit space
+        diff = (zg[:, None] - z_in[None, :]) / bw
+        fz = np.exp(-0.5 * diff * diff) @ w_in / (bw * math.sqrt(2.0 * math.pi))
+        fx[inner] = mass_in * fz / (xg * (1.0 - xg))
+
+    fx = np.where(np.isfinite(fx) & (fx > 0.0), fx, 0.0)
+    if float(np.max(fx)) <= 0.0:
+        return None
+    return fx
+
+
 def _build_rsq_plot(post: dict[str, Any], ci_level: float) -> alt.LayerChart:
     sd = max(float(post["r_squared_sd"]), 1e-3)
     lo = max(0.0, float(post["r_squared_mean"]) - 4.0 * sd)
@@ -897,7 +963,7 @@ def _build_rsq_plot(post: dict[str, Any], ci_level: float) -> alt.LayerChart:
     emp_r2 = post.get("r2_emp_draws")
     dens: np.ndarray | None = None
     if emp_r2 is not None:
-        dens = weighted_empirical_kde(grid, emp_r2[0], emp_r2[1], reflect_bounds=(0.0, 1.0))
+        dens = _logit_bounded_r2_kde(grid, emp_r2[0], emp_r2[1])
     if dens is None:
         comps = post.get("r2_components")
         if comps:

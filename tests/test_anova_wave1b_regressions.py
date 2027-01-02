@@ -322,3 +322,58 @@ def test_anova_ancova_declarative_column_constraints(tmp_path: Path) -> None:
         )
     assert exc_wls.value.errors[0].option == "wlsWeights"
     assert exc_wls.value.errors[0].code == "min_numeric_levels"
+
+
+def test_bayesian_anova_seeded_joint_rsq_nondegenerate_and_smooth_boundary(tmp_path: Path) -> None:
+    """Seeded 2-level Bayesian ANOVA computes true joint Gelman R² (no Classic 0.99 seed-reset needle) with smooth x=0 boundary."""
+    rng = np.random.default_rng(605)
+    y = np.concatenate([rng.normal(98.5, 11.8, size=24), rng.normal(111.7, 11.8, size=24)])
+    df = pl.DataFrame(
+        {
+            "Response (ms)": y,
+            "Arm (\u03b1/\u03b2)": pl.Series(
+                "Arm (\u03b1/\u03b2)",
+                ["Zebra"] * 24 + ["Alpha"] * 24,
+                dtype=pl.Enum(["Zebra", "Alpha"]),
+            ),
+        }
+    )
+    ds = jasp.Dataset.from_polars(df, tmp_path / "banova_seeded_r2.arrow")
+    res = jasp.run_analysis(
+        anova_bayesian,
+        ds,
+        {
+            "dependent": "Response (ms)",
+            "fixedFactors": ["Arm (\u03b1/\u03b2)"],
+            "modelTerms": [{"components": ["Arm (\u03b1/\u03b2)"], "isNuisance": False}],
+            "criTable": True,
+            "rsqPlot": True,
+            "samplingMethodNumericAccuracy": "manual",
+            "samplesNumericAccuracy": 1000,
+            "samplingMethodMCMC": "manual",
+            "samplesMCMC": 400,
+            "setSeed": True,
+            "seed": 605,
+        },
+    )
+    jt.assert_valid_document(res.document)
+    jt.assert_no_leaked_tokens(res.document, check_ids=True)
+
+    r2_row = _node(res.document, "model_averaged_r2").rows[0]
+    assert 0.0 < r2_row["ci_lo"] < r2_row["mean"] < r2_row["ci_hi"] < 0.7
+    # Classic 0.99 collapsed CrI width to ~0.004 via repeated .setSeedJASP inside loop; true width is ~0.35
+    assert (r2_row["ci_hi"] - r2_row["ci_lo"]) > 0.15
+
+    r2_spec = _node(res.document, "plots/model_averaged_r2").spec
+    ds_rows = next(
+        rows
+        for rows in r2_spec.get("datasets", {}).values()
+        if isinstance(rows, list) and len(rows) >= 100 and "density" in rows[0]
+    )
+    peak_d = max(r["density"] for r in ds_rows)
+    assert 1.5 < peak_d < 15.0  # smooth posterior density (NOT Classic's ~380 needle)
+    if ds_rows[0]["x"] <= 1e-6:
+        assert ds_rows[0]["density"] == 0.0
+        # Smooth logit-bounded KDE decays gradually near 0 (no reflective vertical cliff)
+        assert ds_rows[1]["density"] < 0.25 * peak_d
+
